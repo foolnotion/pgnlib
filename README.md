@@ -86,6 +86,24 @@ default: break;
 `game_stream` also validates UTF-8 in tag values and comments, rejecting
 malformed sequences with a positioned `syntax_error`.
 
+## Streaming recovery
+
+`game_stream` normally frames records only at top-level boundaries, so a closed
+brace comment always retains tag-like text and blank lines. If EOF arrives with
+an unclosed brace comment, it additionally may restart after a blank line only
+when the following bytes contain one complete syntactically valid tag pair:
+an identifier key, a quoted UTF-8 value using only `\"` and `\\` escapes, and
+its closing `]`. Invalid candidates are skipped in favor of a later valid pair;
+an `Event` tag or roster is not required. This PGN-specific first-right-brace
+rule preserves the priority of a later `}`: if one closes the comment, normal
+framing wins instead.
+
+The fallback is necessarily ambiguous. A malformed comment can contain text
+that looks like a valid next game's tag pair, and an actual next game with an
+incomplete first tag pair cannot be recognized. It is EOF-only and bounded by
+the normal stream limits; oversized-record recovery and `import_stream` use
+their existing framing behavior.
+
 ## Building
 
 See [BUILDING.md](BUILDING.md) for full instructions.

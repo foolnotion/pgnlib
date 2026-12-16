@@ -562,7 +562,10 @@ auto pgn::parse_string(std::string_view input, std::string& diagnostics)
 //
 // A blank line followed by '[' at column one ends the record even inside an
 // unclosed '(' variation: valid movetext never has a bare '[' outside a
-// comment or quote, so this only recovers malformed games.
+// comment or quote, so this only recovers malformed games. At EOF only, an
+// unclosed brace comment has a narrower fallback: the restart must begin
+// after a blank line with one complete syntactically valid tag pair. This is
+// deliberately a recovery heuristic, not proof that the brace was malformed.
 //
 // The inter-game gap may contain whitespace and '%' escape lines; those are
 // never part of either game slice (leniently, they may be indented).  Inside
@@ -597,6 +600,28 @@ struct split_scan
     std::size_t gap_slice_end = 0;   // record end once the gap confirms
     std::size_t unclosed_from = 0;   // where the open comment/quote began
 
+    // EOF-only recovery candidate inside an open brace comment. The complete
+    // tag pair requirement avoids treating arbitrary '[' comment text as a
+    // new record. A closing '}' discards the candidate so normal framing wins.
+    enum class tag_candidate_state {
+        none, whitespace, key, after_key, value, escape, after_value,
+        complete, invalid,
+    };
+    bool brace_newline = false;      // previous line was empty so far (\n [\r]*)
+    bool brace_gap = false;          // after a blank line inside the brace
+    std::size_t brace_gap_end = 0;   // slice end once the candidate confirms
+    std::size_t brace_candidate_slice_end = 0;
+    std::size_t brace_candidate_boundary = 0;
+    tag_candidate_state brace_tag = tag_candidate_state::none;
+    bool brace_tag_percent = false;
+    bool brace_tag_line_start = false;
+    unsigned brace_utf8_remaining = 0;
+    unsigned brace_utf8_lo = 0x80;
+    unsigned brace_utf8_hi = 0xBF;
+    bool brace_hit_found = false;
+    std::size_t brace_hit_slice_end = 0;
+    std::size_t brace_hit_boundary = 0;
+
     bool unclosed() const
     {
         return in_brace || in_quote || in_line_skip;
@@ -615,6 +640,104 @@ constexpr std::size_t result_undecided = static_cast<std::size_t>(-1);
 bool is_frame_space(char c)
 {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+bool is_tag_key_start(char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+}
+
+bool is_tag_key_continue(char c)
+{
+    return is_tag_key_start(c) || (c >= '0' && c <= '9');
+}
+
+// Incrementally validate one tag pair with the same lexical rules as
+// grammar::tag_pair: identifier key, quoted UTF-8 value, and only \" or \\.
+// It consumes each byte once while the splitter scans the unterminated brace.
+void scan_brace_tag_candidate(split_scan& st, char c)
+{
+    using state = split_scan::tag_candidate_state;
+    if (st.brace_tag == state::none || st.brace_tag == state::complete
+        || st.brace_tag == state::invalid)
+        return;
+    if (st.brace_tag_percent) {
+        if (c == '\n') {
+            st.brace_tag_percent = false;
+            st.brace_tag_line_start = true;
+        } else {
+            st.brace_tag_line_start = false;
+        }
+        return;
+    }
+    auto whitespace = [&](state next) {
+        if (is_frame_space(c)) {
+            st.brace_tag = next;
+            st.brace_tag_line_start = c == '\n';
+            return true;
+        }
+        if (c == '%' && st.brace_tag_line_start) {
+            st.brace_tag = next;
+            st.brace_tag_percent = true;
+            st.brace_tag_line_start = false;
+            return true;
+        }
+        return false;
+    };
+    if (st.brace_tag == state::whitespace) {
+        if (whitespace(state::whitespace)) return;
+        st.brace_tag = is_tag_key_start(c) ? state::key : state::invalid;
+    } else if (st.brace_tag == state::key) {
+        if (is_tag_key_continue(c)) {
+            st.brace_tag_line_start = false;
+            return;
+        }
+        if (whitespace(state::after_key)) return;
+        st.brace_tag = c == '"' ? state::value : state::invalid;
+    } else if (st.brace_tag == state::after_key) {
+        if (whitespace(state::after_key)) return;
+        st.brace_tag = c == '"' ? state::value : state::invalid;
+    } else if (st.brace_tag == state::escape) {
+        st.brace_tag = (c == '"' || c == '\\') ? state::value : state::invalid;
+    } else if (st.brace_tag == state::after_value) {
+        if (whitespace(state::after_value)) return;
+        st.brace_tag = c == ']' ? state::complete : state::invalid;
+    } else { // value
+        auto const byte = static_cast<unsigned char>(c);
+        if (st.brace_utf8_remaining != 0) {
+            if (byte < st.brace_utf8_lo || byte > st.brace_utf8_hi) {
+                st.brace_tag = state::invalid;
+                return;
+            }
+            --st.brace_utf8_remaining;
+            st.brace_utf8_lo = 0x80;
+            st.brace_utf8_hi = 0xBF;
+            st.brace_tag_line_start = false;
+            return;
+        }
+        if (c == '"') {
+            st.brace_tag = state::after_value;
+        } else if (c == '\\') {
+            st.brace_tag = state::escape;
+        } else if (byte >= 0x80) {
+            st.brace_utf8_lo = 0x80;
+            st.brace_utf8_hi = 0xBF;
+            if (byte >= 0xC2 && byte <= 0xDF) {
+                st.brace_utf8_remaining = 1;
+            } else if (byte >= 0xE0 && byte <= 0xEF) {
+                st.brace_utf8_remaining = 2;
+                st.brace_utf8_lo = byte == 0xE0 ? 0xA0 : 0x80;
+                st.brace_utf8_hi = byte == 0xED ? 0x9F : 0xBF;
+            } else if (byte >= 0xF0 && byte <= 0xF4) {
+                st.brace_utf8_remaining = 3;
+                st.brace_utf8_lo = byte == 0xF0 ? 0x90 : 0x80;
+                st.brace_utf8_hi = byte == 0xF4 ? 0x8F : 0xBF;
+            } else {
+                st.brace_tag = state::invalid;
+            }
+        }
+    }
+    st.brace_tag_line_start = c == '\n';
 }
 
 // Characters that terminate a movetext token for framing purposes.
@@ -666,8 +789,46 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
         st.in_line_skip = false;
 
         if (!raw && st.in_brace) {
-            if (c == '}')
+            if (c == '}') {
                 st.in_brace = false;
+                st.brace_newline = st.brace_gap = false;
+                st.brace_tag = split_scan::tag_candidate_state::none;
+                st.brace_hit_found = false;
+            } else {
+                bool starts_tag_candidate = false;
+                if (st.brace_gap) {
+                    if (c == '[') {
+                        st.brace_tag = split_scan::tag_candidate_state::whitespace;
+                        st.brace_tag_percent = false;
+                        st.brace_tag_line_start = false;
+                        st.brace_utf8_remaining = 0;
+                        st.brace_candidate_slice_end = st.brace_gap_end;
+                        st.brace_candidate_boundary = pos;
+                        st.brace_gap = false;
+                        starts_tag_candidate = true;
+                    } else if (!is_frame_space(c)) {
+                        st.brace_gap = false;
+                    }
+                } else if (c == '\n') {
+                    if (st.brace_newline) {
+                        st.brace_gap = true;
+                        st.brace_gap_end = pos + 1;
+                        st.brace_newline = false;
+                    } else {
+                        st.brace_newline = true;
+                    }
+                } else if (c != '\r') {
+                    st.brace_newline = false;
+                }
+                if (!starts_tag_candidate)
+                    scan_brace_tag_candidate(st, c);
+                if (st.brace_tag == split_scan::tag_candidate_state::complete
+                    && !st.brace_hit_found) {
+                    st.brace_hit_found = true;
+                    st.brace_hit_slice_end = st.brace_candidate_slice_end;
+                    st.brace_hit_boundary = st.brace_candidate_boundary;
+                }
+            }
             ++st.pos;
             continue;
         }
@@ -1050,6 +1211,21 @@ struct pgn::game_stream::impl
                 current = tl::unexpected(
                     parse_error {parse_error::recovery_limit, recovery_loc});
                 last_item = true;
+                return;
+            }
+
+            // Data ended inside a brace comment that never closed: restart
+            // only at the first blank-line candidate with a complete valid
+            // tag pair. The preceding slice is parsed normally and reports
+            // its syntax error.
+            if (!recovering && scan.in_brace && scan.brace_hit_found
+                && !input_failed()) {
+                auto const start = record_location();
+                current = parse_one_game(p.substr(0, scan.brace_hit_slice_end),
+                                         options, start);
+                current_offset = start.byte_offset;
+                consume(scan.brace_hit_boundary);
+                reset_record_scan();
                 return;
             }
 

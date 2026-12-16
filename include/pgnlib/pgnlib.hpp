@@ -79,7 +79,9 @@ struct PGNLIB_EXPORT parse_options {
 // starts a record after a top-level result or a blank-line recovery boundary.
 // Escape lines in a blank-line gap may be indented; inside a record only
 // column-one '%' lines are escape lines. Normal framing does not split
-// inside brace comments, quoted tag values or ';' notes. All
+// inside brace comments, quoted tag values or ';' notes. At EOF, an
+// unclosed brace comment may recover at a blank-line candidate only after a
+// complete valid tag pair; a later '}' always keeps the comment intact. All
 // constructors produce identical results for the same bytes, whatever chunk
 // boundaries the istream sees.
 //

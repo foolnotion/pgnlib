@@ -2041,6 +2041,186 @@ TEST_CASE("game_stream recovers a valid game after an unclosed variation", "[str
     }
 }
 
+TEST_CASE("game_stream recovers a valid game after an unclosed brace comment", "[stream][recovery]")
+{
+    // The malformed game is below max_game_bytes, so only the EOF-time
+    // brace fallback can split it from the following game.
+    std::string const source =
+        "[Event \"a\"]\n[Result \"*\"]\n\n1. e4 {never closed\n\n"
+        "[Event \"b\"]\n[Result \"*\"]\n\n1. e4 *\n";
+    auto const b = source.find("[Event \"b\"]");
+
+    auto check = [&](pgn::game_stream stream) {
+        std::vector<tl::expected<pgn::game, pgn::parse_error>> items;
+        for (auto& item : stream)
+            items.push_back(item);
+        REQUIRE(items.size() == 2);
+        REQUIRE_FALSE(items[0].has_value());
+        CHECK(items[0].error().value == pgn::parse_error::syntax_error);
+        CHECK(items[0].error().location.byte_offset == b);
+        CHECK(items[0].error().location.line == line_at(source, b));
+        CHECK(items[0].error().location.column == 1);
+        REQUIRE(items[1].has_value());
+        REQUIRE_FALSE(items[1]->tags.empty());
+        CHECK(items[1]->tags.front().value == "b");
+        CHECK(items[1]->location.byte_offset == b);
+        CHECK(items[1]->location.line == line_at(source, b));
+        CHECK(items[1]->location.column == 1);
+        REQUIRE(items[1]->moves.size() == 1);
+        CHECK(items[1]->moves[0].san == "e4");
+    };
+
+    check(pgn::game_stream {std::string_view {source}});
+    for (std::size_t chunk = 1; chunk <= source.size(); ++chunk) {
+        INFO("chunk " << chunk);
+        std::istringstream input {source};
+        check(pgn::game_stream {input, {.input_buffer_bytes = chunk}});
+    }
+}
+
+TEST_CASE("game_stream skips invalid brace fallback candidates before a valid tag pair", "[stream][recovery]")
+{
+    // Neither an invalid escape nor an unterminated tag pair may restart the
+    // stream. The later [Site ...] deliberately proves that Event is not a
+    // recovery requirement.
+    std::string const source =
+        "[Event \"a\"]\n[Result \"*\"]\n\n1. e4 {never closed\n\n"
+        "[Event \"bad\\q\"]\n\n"
+        "[Round \"missing closure\"\n\n"
+        "[Site \"recovered\"]\n[Result \"*\"]\n\n1. d4 *\n";
+    auto const recovered = source.find("[Site \"recovered\"]");
+
+    auto check = [&](pgn::game_stream stream) {
+        std::vector<tl::expected<pgn::game, pgn::parse_error>> items;
+        for (auto& item : stream)
+            items.push_back(item);
+        REQUIRE(items.size() == 2);
+        REQUIRE_FALSE(items[0].has_value());
+        CHECK(items[0].error().value == pgn::parse_error::syntax_error);
+        CHECK(items[0].error().location.byte_offset == recovered);
+        REQUIRE(items[1].has_value());
+        REQUIRE(items[1]->tags.size() == 2);
+        CHECK(items[1]->tags.front().key == "Site");
+        CHECK(items[1]->tags.front().value == "recovered");
+        CHECK(items[1]->location.byte_offset == recovered);
+        REQUIRE(items[1]->moves.size() == 1);
+        CHECK(items[1]->moves[0].san == "d4");
+    };
+
+    check(pgn::game_stream {std::string_view {source}});
+    for (std::size_t chunk = 1; chunk <= source.size(); ++chunk) {
+        INFO("chunk " << chunk);
+        std::istringstream input {source};
+        check(pgn::game_stream {input, {.input_buffer_bytes = chunk}});
+    }
+}
+
+TEST_CASE("game_stream does not restart an unclosed brace at invalid candidates", "[stream][recovery]")
+{
+    std::string const source =
+        "[Event \"a\"]\n[Result \"*\"]\n\n1. e4 {never closed\n\n"
+        "[Event \"bad\\q\"]\n\n"
+        "[Round \"missing closure\"\n";
+
+    auto check = [&](pgn::game_stream stream) {
+        std::vector<tl::expected<pgn::game, pgn::parse_error>> items;
+        for (auto& item : stream)
+            items.push_back(item);
+        REQUIRE(items.size() == 1);
+        REQUIRE_FALSE(items.front().has_value());
+        CHECK(items.front().error().value == pgn::parse_error::syntax_error);
+        CHECK(items.front().error().location.byte_offset == source.size());
+    };
+
+    check(pgn::game_stream {std::string_view {source}});
+    for (std::size_t chunk = 1; chunk <= source.size(); ++chunk) {
+        INFO("chunk " << chunk);
+        std::istringstream input {source};
+        check(pgn::game_stream {input, {.input_buffer_bytes = chunk}});
+    }
+}
+
+TEST_CASE("game_stream brace fallback resets UTF-8 continuation bounds per lead", "[stream][recovery]")
+{
+    // A rejected continuation byte after an ED or E0 lead must not leave the
+    // narrowed bound (upper 0x9F or lower 0xA0) for a later two-byte lead.
+    struct sample {
+        std::string bad;    // malformed value in the rejected candidate
+        std::string good;   // valid two-byte value in the recovered game
+    };
+    std::vector<sample> const samples {
+        {"\xED\xA0\x80", "\xC3\xA9"},   // stale upper bound 0x9F vs 0xA9
+        {"\xE0\x80\x80", "\xC3\x89"},   // stale lower bound 0xA0 vs 0x89
+    };
+
+    for (auto const& s : samples) {
+        std::string const source =
+            "[Event \"a\"]\n[Result \"*\"]\n\n1. e4 {never closed\n\n"
+            "[Event \"" + s.bad + "\"]\n\n"
+            "[Site \"" + s.good + "\"]\n[Result \"*\"]\n\n1. d4 *\n";
+        auto const malformed = source.find(s.bad);
+        auto const recovered = source.find("[Site ");
+
+        auto check = [&](pgn::game_stream stream) {
+            std::vector<tl::expected<pgn::game, pgn::parse_error>> items;
+            for (auto& item : stream)
+                items.push_back(item);
+            REQUIRE(items.size() == 2);
+            REQUIRE_FALSE(items[0].has_value());
+            CHECK(items[0].error().value == pgn::parse_error::syntax_error);
+            // The bad UTF-8 in the comment is diagnosed before its missing brace.
+            CHECK(items[0].error().location.byte_offset == malformed);
+            CHECK(items[0].error().location.line == line_at(source, malformed));
+            CHECK(items[0].error().location.column == column_at(source, malformed));
+            REQUIRE(items[1].has_value());
+            REQUIRE(items[1]->tags.size() == 2);
+            CHECK(items[1]->tags.front().key == "Site");
+            CHECK(items[1]->tags.front().value == s.good);
+            CHECK(items[1]->location.byte_offset == recovered);
+            REQUIRE(items[1]->moves.size() == 1);
+            CHECK(items[1]->moves[0].san == "d4");
+        };
+
+        check(pgn::game_stream {std::string_view {source}});
+        for (std::size_t chunk = 1; chunk <= source.size(); ++chunk) {
+            INFO("chunk " << chunk);
+            std::istringstream input {source};
+            check(pgn::game_stream {input, {.input_buffer_bytes = chunk}});
+        }
+    }
+}
+
+TEST_CASE("game_stream keeps a closed brace comment with tag-like content whole", "[stream][recovery]")
+{
+    std::string const source =
+        "[Event \"a\"]\n[Result \"*\"]\n\n1. e4 {note\n\n[Event \"x\"]\n\n} *\n\n"
+        "[Event \"b\"]\n[Result \"*\"]\n\n1. d4 *\n";
+
+    auto check = [](pgn::game_stream stream) {
+        auto it = stream.begin();
+        REQUIRE(it != stream.end());
+        REQUIRE(it->has_value());
+        auto const& game = it->value();
+        REQUIRE_FALSE(game.tags.empty());
+        CHECK(game.tags.front().value == "a");
+        REQUIRE(game.moves.size() == 1);
+        CHECK(game.moves.front().comment == "note\n\n[Event \"x\"]\n\n");
+        ++it;
+        REQUIRE(it != stream.end());
+        REQUIRE(it->has_value());
+        REQUIRE_FALSE(it->value().tags.empty());
+        CHECK(it->value().tags.front().value == "b");
+        ++it;
+        CHECK(it == stream.end());
+    };
+    check(pgn::game_stream {std::string_view {source}});
+    for (std::size_t chunk = 1; chunk <= source.size(); ++chunk) {
+        INFO("chunk " << chunk);
+        std::istringstream input {source};
+        check(pgn::game_stream {input, {.input_buffer_bytes = chunk}});
+    }
+}
+
 TEST_CASE("game_stream keeps blank lines inside valid variations and comments", "[stream][recovery]")
 {
     constexpr std::string_view source =
