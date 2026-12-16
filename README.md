@@ -64,6 +64,28 @@ Intentional profile differences — use `game_stream` when fidelity matters:
 | game-level comments | none | leading and trailing comments kept |
 | `%` escape lines | skipped after any whitespace | recognized at column one only, per the PGN standard |
 
+## Upgrading to 0.2
+
+0.2.0 is an intentional ABI break: the public structs (`game`, `tag`,
+`move_node`, …) and `parse_error` changed layout. Rebuild all downstream code
+against 0.2; do not mix 0.1 binaries or headers with a 0.2 library. The shared
+library `SOVERSION` is now `1`, and the CMake package version check uses
+`SameMinorVersion`, so an installed 0.2 package does not satisfy
+`find_package(pgnlib 0.1)`. CMake target names are unchanged.
+
+`parse_error` is now a struct, not a plain enum. Switch on `error.value`:
+
+```cpp
+switch (error.value) {
+case pgn::parse_error::syntax_error: /* ... */ break;
+default: break;
+}
+```
+
+`error == pgn::parse_error::syntax_error` comparisons still compile.
+`game_stream` also validates UTF-8 in tag values and comments, rejecting
+malformed sequences with a positioned `syntax_error`.
+
 ## Building
 
 See [BUILDING.md](BUILDING.md) for full instructions.

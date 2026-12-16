@@ -170,15 +170,68 @@ struct fidelity_parser
             return std::nullopt;
         return std::pair {number, san};
     }
+    // Length of the well-formed UTF-8 sequence starting at text[index], or 0
+    // if malformed: bad lead byte, overlong form, surrogate, scalar above
+    // U+10FFFF, or truncation (the set lexy's code_point rejects).
+    [[nodiscard]] std::size_t utf8_length() const
+    {
+        auto const byte = [&](std::size_t i) -> unsigned {
+            return index + i < text.size()
+                ? static_cast<unsigned char>(text[index + i])
+                : 0U;
+        };
+        auto const lead = byte(0);
+        std::size_t len = 0;
+        unsigned lo = 0x80;
+        unsigned hi = 0xBF;
+        if (lead >= 0xC2 && lead <= 0xDF) {
+            len = 2;
+        } else if (lead >= 0xE0 && lead <= 0xEF) {
+            len = 3;
+            if (lead == 0xE0) lo = 0xA0;
+            if (lead == 0xED) hi = 0x9F;
+        } else if (lead >= 0xF0 && lead <= 0xF4) {
+            len = 4;
+            if (lead == 0xF0) lo = 0x90;
+            if (lead == 0xF4) hi = 0x8F;
+        } else {
+            return 0;
+        }
+        if (index + len > text.size() || byte(1) < lo || byte(1) > hi)
+            return 0;
+        for (std::size_t i = 2; i != len; ++i)
+            if (byte(i) < 0x80 || byte(i) > 0xBF)
+                return 0;
+        return len;
+    }
+    // Appends the next character (a whole UTF-8 sequence if non-ASCII) to
+    // `value`.  Fails with `limit_code` once `value` would exceed `limit`
+    // bytes, and with syntax_error at the lead byte on malformed UTF-8.
+    [[nodiscard]] auto take_text_char(std::string& value, std::size_t limit,
+                                      pgn::parse_error::code limit_code)
+        -> std::optional<pgn::parse_error>
+    {
+        std::size_t len = 1;
+        if (static_cast<unsigned char>(peek()) >= 0x80) {
+            len = utf8_length();
+            if (len == 0)
+                return pgn::parse_error {pgn::parse_error::syntax_error, location()};
+        }
+        if (value.size() + len > limit)
+            return pgn::parse_error {limit_code, location()};
+        for (std::size_t i = 0; i != len; ++i)
+            value.push_back(take());
+        return std::nullopt;
+    }
     auto parse_comment() -> tl::expected<pgn::comment, pgn::parse_error>
     {
         auto where = location();
         take();
         std::string value;
         while (!at_end() && peek() != '}') {
-            if (value.size() == options.max_comment_bytes)
-                return tl::unexpected(pgn::parse_error {pgn::parse_error::comment_limit, location()});
-            value.push_back(take());
+            if (auto err = take_text_char(value, options.max_comment_bytes,
+                                          pgn::parse_error::comment_limit))
+                return tl::unexpected(*err);
         }
         if (!take_if('}'))
             return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, location()});
@@ -192,9 +245,9 @@ struct fidelity_parser
         take();
         std::string value;
         while (!at_end() && peek() != '\n') {
-            if (value.size() == options.max_comment_bytes)
-                return tl::unexpected(pgn::parse_error {pgn::parse_error::comment_limit, location()});
-            value.push_back(take());
+            if (auto err = take_text_char(value, options.max_comment_bytes,
+                                          pgn::parse_error::comment_limit))
+                return tl::unexpected(*err);
         }
         if (!value.empty() && value.back() == '\r')
             value.pop_back();
@@ -228,6 +281,12 @@ struct fidelity_parser
             return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, location()});
         std::string value;
         while (!at_end() && peek() != '"') {
+            if (static_cast<unsigned char>(peek()) >= 0x80) {
+                if (auto err = take_text_char(value, options.max_tag_bytes,
+                                              pgn::parse_error::tag_limit))
+                    return tl::unexpected(*err);
+                continue;
+            }
             if (value.size() == options.max_tag_bytes)
                 return tl::unexpected(pgn::parse_error {pgn::parse_error::tag_limit, location()});
             auto c = take();
@@ -501,6 +560,10 @@ auto pgn::parse_string(std::string_view input, std::string& diagnostics)
 //     movetext result token (1-0, 0-1, 1/2-1/2, *) has been seen — this
 //     splits adjacent games that share no blank separator line.
 //
+// A blank line followed by '[' at column one ends the record even inside an
+// unclosed '(' variation: valid movetext never has a bare '[' outside a
+// comment or quote, so this only recovers malformed games.
+//
 // The inter-game gap may contain whitespace and '%' escape lines; those are
 // never part of either game slice (leniently, they may be indented).  Inside
 // a record only column-one '%' lines are escape lines, matching the
@@ -644,7 +707,7 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
         }
         if (!raw && st.seen_result && c == '[' && st.variation_depth == 0)
             return {true, pos, pos};
-        if (c == '\n' && st.variation_depth == 0) {
+        if (c == '\n') {
             if (pos + 1 >= size)
                 return {};        // need more data to decide
             auto b1 = pos + 1;
