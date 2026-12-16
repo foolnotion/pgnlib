@@ -2,6 +2,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -650,6 +651,29 @@ TEST_CASE("import_stream - skips comments", "[import]")
     CHECK(game.moves[1].san == "e5");
 }
 
+TEST_CASE("import_stream ignores semicolon comments and their delimiters", "[import]")
+{
+    constexpr std::string_view source =
+        "[Event \"one\"]\n\n1. e4; mainline {\"\n"
+        "(1. d4; variation ) }\"\n d5) e5 1-0\n"
+        "[Event \"two\"]\n\n1. c4 *\n";
+    pgn::import_stream stream {source};
+    auto it = stream.begin();
+    REQUIRE(it != stream.end());
+    REQUIRE(it->has_value());
+    REQUIRE((*it)->moves.size() == 2);
+    CHECK((*it)->moves[0].san == "e4");
+    CHECK((*it)->moves[1].san == "e5");
+    CHECK((*it)->result == pgn::result::white);
+    ++it;
+    REQUIRE(it != stream.end());
+    REQUIRE(it->has_value());
+    REQUIRE((*it)->moves.size() == 1);
+    CHECK((*it)->moves[0].san == "c4");
+    ++it;
+    CHECK(it == stream.end());
+}
+
 TEST_CASE("import_stream - skips NAGs", "[import]")
 {
     constexpr std::string_view pgn = R"(
@@ -1003,6 +1027,989 @@ TEST_CASE("import_stream - istream overload terminates on a bad stream instead o
         REQUIRE(count <= max_iterations);
     }
     CHECK(count == 1);
+}
+
+// ─── Shared malformed-input rejects and stream annotation fidelity ───────────
+
+TEST_CASE("game_stream rejects malformed movetext tokens", "[stream]")
+{
+    auto rejects = [](std::string_view movetext)
+    {
+        auto src = std::string(R"([Event "?"][Site "?"][Date "?"][Round "?"])"
+                               R"([White "?"][Black "?"][Result "*"])")
+                 + "\n\n" + std::string(movetext) + "\n*\n";
+        std::vector<tl::expected<pgn::game, pgn::parse_error>> items;
+        for (auto& eg : pgn::game_stream {std::string_view {src}})
+            items.push_back(eg);
+        return items.size() == 1 && !items[0].has_value()
+            && items[0].error() == pgn::parse_error::syntax_error;
+    };
+
+    CHECK(rejects("1. e4 <junk> e5"));
+    CHECK(rejects("1. e4 ... e5"));
+    CHECK(rejects("1. e4 .. e5"));
+    CHECK(rejects("1. e4 . e5"));
+    CHECK(rejects("1. e4 >> e5"));
+    CHECK(rejects("1. e4 e4< e5"));
+    CHECK(rejects("1. e4 e4. e5"));
+    CHECK(rejects("1. e4 0-0 e5"));
+    CHECK(rejects("1. e4 1-0! e5"));
+    CHECK(rejects("1. e4 ?? e5"));
+    CHECK(rejects("1. e4 {a {b} c} e5"));
+}
+
+TEST_CASE("game_stream preserves raw SAN and null moves", "[stream]")
+{
+    constexpr std::string_view pgn =
+        "[Event \"x\"]\n[Result \"*\"]\n\n"
+        "1. e4!? 1...e5 2. exd8=Q+ O-O-O 3. -- -- *\n";
+
+    pgn::game game;
+    for (auto& eg : pgn::game_stream {pgn}) {
+        REQUIRE(eg.has_value());
+        game = std::move(*eg);
+    }
+    REQUIRE(game.moves.size() == 6);
+    CHECK(game.moves[0].number == 1);
+    CHECK(game.moves[0].san == "e4!?");
+    CHECK(game.moves[1].number == 1);
+    CHECK(game.moves[1].san == "e5");
+    CHECK(game.moves[2].number == 2);
+    CHECK(game.moves[2].san == "exd8=Q+");
+    CHECK(game.moves[3].san == "O-O-O");
+    CHECK(game.moves[4].number == 3);
+    CHECK(game.moves[4].san == "--");
+    CHECK(game.moves[5].number == 0);
+    CHECK(game.moves[5].san == "--");
+}
+
+TEST_CASE("game_stream enforces NAG range 0..255", "[stream]")
+{
+    {
+        constexpr std::string_view pgn =
+            "[Event \"x\"]\n[Result \"*\"]\n\n1. e4 $255 e5 $0 *\n";
+        pgn::game game;
+        for (auto& eg : pgn::game_stream {pgn}) {
+            REQUIRE(eg.has_value());
+            game = std::move(*eg);
+        }
+        REQUIRE(game.moves.size() == 2);
+        REQUIRE(game.moves[0].nags.size() == 1);
+        CHECK(game.moves[0].nags[0].value == 255);
+        REQUIRE(game.moves[1].nags.size() == 1);
+        CHECK(game.moves[1].nags[0].value == 0);
+    }
+    {
+        constexpr std::string_view pgn =
+            "[Event \"x\"]\n[Result \"*\"]\n\n1. e4 $256 e5 *\n";
+        std::vector<tl::expected<pgn::game, pgn::parse_error>> items;
+        for (auto& eg : pgn::game_stream {pgn})
+            items.push_back(eg);
+        REQUIRE(items.size() == 1);
+        REQUIRE_FALSE(items[0].has_value());
+        CHECK(items[0].error() == pgn::parse_error::syntax_error);
+    }
+}
+
+TEST_CASE("game_stream rejects invalid tag keys and escapes", "[stream]")
+{
+    auto rejects = [](std::string_view tag_line)
+    {
+        auto src = std::string(tag_line) + "\n[Result \"*\"]\n\n*\n";
+        std::vector<tl::expected<pgn::game, pgn::parse_error>> items;
+        for (auto& eg : pgn::game_stream {std::string_view {src}})
+            items.push_back(eg);
+        return items.size() == 1 && !items[0].has_value()
+            && items[0].error() == pgn::parse_error::syntax_error;
+    };
+
+    CHECK(rejects("[1Event \"x\"]"));
+    CHECK(rejects("[Eve#nt \"x\"]"));
+    CHECK(rejects("[E-vent \"x\"]"));
+    CHECK(rejects("[Event \"a\\qb\"]"));
+    CHECK(rejects("[Event \"x\\\"]"));
+    CHECK_FALSE(rejects("[White_Elo \"2700\"]"));
+    CHECK_FALSE(rejects("[Event \"a\\\"b\"]"));
+}
+
+TEST_CASE("game_stream preserves annotation order around a move", "[stream]")
+{
+    constexpr std::string_view pgn =
+        "[Event \"x\"]\n[Result \"*\"]\n\n"
+        "1. e4 {a} $1 {b} (1... d5) {c} e5 *\n";
+
+    pgn::game game;
+    for (auto& eg : pgn::game_stream {pgn}) {
+        REQUIRE(eg.has_value());
+        game = std::move(*eg);
+    }
+    REQUIRE(game.moves.size() == 2);
+    auto const& e4 = game.moves[0];
+    CHECK(e4.comment == "a b c");
+    REQUIRE(e4.nags.size() == 1);
+    CHECK(e4.nags[0].value == 1);
+    REQUIRE(e4.variations.size() == 1);
+    REQUIRE(e4.variations[0].moves.size() == 1);
+    CHECK(e4.variations[0].moves[0].san == "d5");
+    REQUIRE(e4.annotations.size() == 5);
+    CHECK(e4.annotations[0].kind == pgn::annotation_kind::comment);
+    CHECK(e4.annotations[0].comment == "a");
+    CHECK(e4.annotations[1].kind == pgn::annotation_kind::nag);
+    CHECK(e4.annotations[1].nag_value.value == 1);
+    CHECK(e4.annotations[2].kind == pgn::annotation_kind::comment);
+    CHECK(e4.annotations[2].comment == "b");
+    CHECK(e4.annotations[3].kind == pgn::annotation_kind::variation);
+    CHECK(e4.annotations[3].variation_index == 0);
+    CHECK(e4.annotations[4].kind == pgn::annotation_kind::comment);
+    CHECK(e4.annotations[4].comment == "c");
+}
+
+TEST_CASE("game_stream parses deeply nested variations", "[stream]")
+{
+    std::string pgn = "[Event \"?\"]\n[Result \"*\"]\n\n1. e4 ";
+    for (int i = 0; i != 10; ++i)
+        pgn += "(1. d4 ";
+    pgn += "e5 ";
+    for (int i = 0; i != 10; ++i)
+        pgn += ")";
+    pgn += " *\n";
+
+    pgn::game game;
+    for (auto& eg : pgn::game_stream {std::string_view {pgn}}) {
+        REQUIRE(eg.has_value());
+        game = std::move(*eg);
+    }
+    REQUIRE(game.moves.size() == 1);
+    pgn::move_node const* move = &game.moves[0];
+    CHECK(move->san == "e4");
+    for (int level = 0; level != 10; ++level) {
+        REQUIRE(move->variations.size() == 1);
+        auto const& variation = move->variations[0];
+        REQUIRE(variation.moves.size() == (level == 9 ? 2 : 1));
+        CHECK(variation.moves[0].number == 1);
+        CHECK(variation.moves[0].san == "d4");
+        if (level == 9)
+            CHECK(variation.moves[1].san == "e5");
+        move = &variation.moves[0];
+    }
+}
+
+TEST_CASE("game_stream accepts only column-one percent escape lines", "[stream]")
+{
+    {
+        // % at column one is an escape line: skipped inside the movetext.
+        constexpr std::string_view pgn =
+            "[Event \"x\"]\n[Result \"*\"]\n\n"
+            "1. e4 e5\n%clk 0:01:30\n2. Nf3 Nc6 *\n";
+        pgn::game game;
+        for (auto& eg : pgn::game_stream {pgn}) {
+            REQUIRE(eg.has_value());
+            game = std::move(*eg);
+        }
+        REQUIRE(game.moves.size() == 4);
+        CHECK(game.moves[2].number == 2);
+        CHECK(game.moves[2].san == "Nf3");
+    }
+    {
+        // Indented % is not an escape line per the PGN standard.
+        constexpr std::string_view pgn =
+            "[Event \"x\"]\n[Result \"*\"]\n\n"
+            "1. e4 e5\n  %clk 0:01:30\n2. Nf3 Nc6 *\n";
+        std::vector<tl::expected<pgn::game, pgn::parse_error>> items;
+        for (auto& eg : pgn::game_stream {pgn})
+            items.push_back(eg);
+        REQUIRE(items.size() == 1);
+        REQUIRE_FALSE(items[0].has_value());
+        CHECK(items[0].error() == pgn::parse_error::syntax_error);
+    }
+}
+
+TEST_CASE("game_stream parses semicolon comments with placement", "[stream]")
+{
+    constexpr std::string_view pgn =
+        "[Event \"x\"]\n[Result \"*\"]\n\n"
+        "; opening note\n"
+        "1. e4 ; king's pawn\n"
+        "1...e5 ; reply\n"
+        "(; alt start\n1. d4)\n"
+        "2. Nf3 *\n"
+        "; trailing note\n";
+
+    pgn::game game;
+    for (auto& eg : pgn::game_stream {pgn}) {
+        REQUIRE(eg.has_value());
+        game = std::move(*eg);
+    }
+    REQUIRE(game.leading_comments.size() == 1);
+    CHECK(game.leading_comments[0].text == " opening note");
+    REQUIRE(game.moves.size() == 3);
+    CHECK(game.moves[0].san == "e4");
+    REQUIRE(game.moves[0].annotations.size() == 1);
+    CHECK(game.moves[0].annotations[0].kind == pgn::annotation_kind::comment);
+    CHECK(game.moves[0].comment == " king's pawn");
+    CHECK(game.moves[1].san == "e5");
+    CHECK(game.moves[1].comment == " reply");
+    REQUIRE(game.moves[1].variations.size() == 1);
+    auto const& var = game.moves[1].variations[0];
+    REQUIRE(var.leading_comments.size() == 1);
+    CHECK(var.leading_comments[0].text == " alt start");
+    REQUIRE(var.moves.size() == 1);
+    CHECK(var.moves[0].number == 1);
+    CHECK(var.moves[0].san == "d4");
+    CHECK(game.moves[2].san == "Nf3");
+    REQUIRE(game.trailing_comments.size() == 1);
+    CHECK(game.trailing_comments[0].text == " trailing note");
+}
+
+TEST_CASE("game_stream semicolon comments survive istream chunk sweep", "[incremental]")
+{
+    constexpr std::string_view source =
+        "[Event \"x\"]\n[Result \"*\"]\n\n"
+        "; opening note\n"
+        "1. e4 ; king's pawn\n%clk 0:01:30\n"
+        "1...e5 ; reply\n"
+        "(; alt start\n1. d4)\n"
+        "2. Nf3 *\n"
+        "; trailing note\n";
+
+    pgn::game baseline;
+    for (auto& value : pgn::game_stream {source}) {
+        REQUIRE(value.has_value());
+        baseline = std::move(*value);
+    }
+    REQUIRE(baseline.leading_comments.size() == 1);
+    REQUIRE(baseline.moves.size() == 3);
+    REQUIRE(baseline.moves[1].variations.size() == 1);
+    REQUIRE(baseline.moves[1].variations[0].leading_comments.size() == 1);
+    REQUIRE(baseline.trailing_comments.size() == 1);
+
+    for (std::size_t chunk = 1; chunk != source.size(); ++chunk) {
+        std::istringstream input {std::string {source}};
+        pgn::game game;
+        std::size_t count = 0;
+        for (auto& value :
+             pgn::game_stream {input, {.input_buffer_bytes = chunk}}) {
+            REQUIRE(value.has_value());
+            game = std::move(*value);
+            ++count;
+        }
+        REQUIRE(count == 1);
+        REQUIRE(game.leading_comments.size() == 1);
+        CHECK(game.leading_comments[0].text == baseline.leading_comments[0].text);
+        REQUIRE(game.moves.size() == baseline.moves.size());
+        CHECK(game.moves[0].comment == baseline.moves[0].comment);
+        CHECK(game.moves[1].comment == baseline.moves[1].comment);
+        REQUIRE(game.moves[1].variations.size() == 1);
+        REQUIRE(game.moves[1].variations[0].leading_comments.size() == 1);
+        CHECK(game.moves[1].variations[0].leading_comments[0].text
+              == baseline.moves[1].variations[0].leading_comments[0].text);
+        REQUIRE(game.trailing_comments.size() == 1);
+        CHECK(game.trailing_comments[0].text == baseline.trailing_comments[0].text);
+    }
+}
+
+TEST_CASE("parse_string rejects malformed movetext tokens", "[parser]")
+{
+    auto rejects = [](std::string_view movetext)
+    {
+        auto src = std::string(R"([Event "?"][Site "?"][Date "?"][Round "?"])"
+                               R"([White "?"][Black "?"][Result "*"])")
+                 + "\n\n" + std::string(movetext) + "\n";
+        auto r = pgn::parse_string(src);
+        return !r.has_value() && r.error() == pgn::parse_error::syntax_error;
+    };
+
+    CHECK(rejects("1. e4 <junk> e5 *"));
+    CHECK(rejects("1. e4 ... e5 *"));
+    CHECK(rejects("1. e4 .. e5 *"));
+    CHECK(rejects("1. e4 . e5 *"));
+    CHECK(rejects("1. e4 >> e5 *"));
+    CHECK(rejects("1. e4 e4< e5 *"));
+    CHECK(rejects("1. e4 e4. e5 *"));
+    CHECK(rejects("1. e4 0-0 e5 *"));
+    CHECK(rejects("1. e4 1-0! e5 *"));
+    CHECK(rejects("1. e4 ?? e5 *"));
+    CHECK(rejects("1. e4 {a {b} c} e5 *"));
+    CHECK_FALSE(rejects("1. e4!? e5 *"));
+    CHECK_FALSE(rejects("1...e5 2. Nf3 *"));
+    CHECK_FALSE(rejects("1. -- e5 *"));
+}
+
+TEST_CASE("parse_string rejects invalid tag keys and escapes", "[parser]")
+{
+    auto rejects = [](std::string_view tag_line)
+    {
+        auto src = std::string(tag_line) + "\n[Result \"*\"]\n\n*\n";
+        auto r = pgn::parse_string(src);
+        return !r.has_value();
+    };
+
+    CHECK(rejects("[1Event \"x\"]"));
+    CHECK(rejects("[Eve#nt \"x\"]"));
+    CHECK(rejects("[E-vent \"x\"]"));
+    CHECK(rejects("[Event \"a\\qb\"]"));
+    CHECK(rejects("[Event \"x\\\"]"));
+    CHECK_FALSE(rejects("[White_Elo \"2700\"]"));
+    CHECK_FALSE(rejects("[Event \"a\\\"b\"]"));
+}
+
+TEST_CASE("parse_string rejects NAG overflow", "[parser]")
+{
+    auto rejects = [](std::string_view movetext)
+    {
+        auto src = std::string(R"([Event "?"][Site "?"][Date "?"][Round "?"])"
+                               R"([White "?"][Black "?"][Result "*"])")
+                 + "\n\n" + std::string(movetext) + "\n";
+        auto r = pgn::parse_string(src);
+        return !r.has_value();
+    };
+
+    CHECK(rejects("1. e4 $256 e5 *"));
+    CHECK_FALSE(rejects("1. e4 $255 e5 *"));
+    CHECK_FALSE(rejects("1. e4 $0 e5 *"));
+}
+
+TEST_CASE("incremental game_stream preserves full annotation fidelity", "[incremental]")
+{
+    constexpr std::string_view source =
+        "[Event \"Escaped \\\"value\\\"\"]\n"
+        "[Result \"*\"]\n\n"
+        "{before} 1. e4 $1 {after nag} (1... -- {variation}) e5 * {tail}";
+    std::istringstream input {std::string {source}};
+    pgn::game_stream stream {input, {.input_buffer_bytes = 3U}};
+    auto it = stream.begin();
+    REQUIRE(it != stream.end());
+    REQUIRE(it->has_value());
+    auto const& game = it->value();
+    REQUIRE(game.tags.size() == 2);
+    CHECK(game.tags[0].value == "Escaped \"value\"");
+    REQUIRE(game.leading_comments.size() == 1);
+    CHECK(game.leading_comments[0].text == "before");
+    REQUIRE(game.moves.size() == 2);
+    CHECK(game.moves[0].number == 1);
+    CHECK(game.moves[0].san == "e4");
+    REQUIRE(game.moves[0].nags.size() == 1);
+    CHECK(game.moves[0].nags[0].value == 1);
+    REQUIRE(game.moves[0].annotations.size() == 3);
+    REQUIRE(game.moves[0].variations.size() == 1);
+    CHECK(game.moves[0].variations[0].moves[0].san == "--");
+    REQUIRE(game.trailing_comments.size() == 1);
+    CHECK(game.trailing_comments[0].text == "tail");
+}
+
+// ─── framing: adjacency, percent gaps, recovery, positions ───────────────────
+
+namespace
+{
+
+bool same_location(pgn::source_location const& a,
+                   pgn::source_location const& b)
+{
+    return a.byte_offset == b.byte_offset && a.line == b.line
+        && a.column == b.column;
+}
+
+std::size_t line_at(std::string_view src, std::size_t offset)
+{
+    std::size_t line = 1;
+    for (std::size_t i = 0; i < offset && i < src.size(); ++i)
+        if (src[i] == '\n')
+            ++line;
+    return line;
+}
+
+std::size_t column_at(std::string_view src, std::size_t offset)
+{
+    std::size_t column = 1;
+    for (std::size_t i = 0; i < offset && i < src.size(); ++i)
+        column = src[i] == '\n' ? 1 : column + 1;
+    return column;
+}
+
+// One yielded stream item reduced to comparable fields.
+struct yield_sig
+{
+    bool ok = false;
+    pgn::parse_error::code code = pgn::parse_error::syntax_error;
+    pgn::source_location error_location {};
+    std::string event;
+    pgn::result result = pgn::result::white;
+    pgn::source_location game_location {};
+    std::size_t byte_offset = 0;
+};
+
+std::vector<yield_sig> collect(pgn::game_stream& stream)
+{
+    std::vector<yield_sig> items;
+    for (auto it = stream.begin(); it != stream.end(); ++it) {
+        yield_sig sig;
+        sig.ok = it->has_value();
+        if (sig.ok) {
+            sig.event = it->value().tags.at(0).value;
+            sig.result = it->value().result;
+            sig.game_location = it->value().location;
+        } else {
+            sig.code = it->error().value;
+            sig.error_location = it->error().location;
+        }
+        sig.byte_offset = it.byte_offset();
+        items.push_back(std::move(sig));
+    }
+    return items;
+}
+
+void check_same_sig(yield_sig const& got, yield_sig const& want)
+{
+    REQUIRE(got.ok == want.ok);
+    if (got.ok) {
+        CHECK(got.event == want.event);
+        CHECK(got.result == want.result);
+        CHECK(same_location(got.game_location, want.game_location));
+    } else {
+        CHECK(got.code == want.code);
+        CHECK(same_location(got.error_location, want.error_location));
+    }
+    CHECK(got.byte_offset == want.byte_offset);
+}
+
+// Scratch file so the path constructor can be exercised with custom content.
+struct scratch_pgn_file
+{
+    std::filesystem::path path;
+
+    explicit scratch_pgn_file(std::string_view content)
+        : path {std::filesystem::temp_directory_path()
+                / "pgnlib_stream_framing_test.pgn"}
+    {
+        std::ofstream file {path, std::ios::binary | std::ios::trunc};
+        file.write(content.data(), static_cast<std::streamsize>(content.size()));
+        REQUIRE(file.good());
+    }
+
+    ~scratch_pgn_file()
+    {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+
+    scratch_pgn_file(scratch_pgn_file const&) = delete;
+    scratch_pgn_file& operator=(scratch_pgn_file const&) = delete;
+};
+
+}  // namespace
+
+TEST_CASE("game_stream splits adjacent games after result without blank line",
+          "[stream]")
+{
+    // PGN import format allows the next game's tag section to follow the
+    // result token with no blank separator line.
+    constexpr std::string_view source =
+        "[Event \"G1\"]\n"
+        "[Result \"1-0\"]\n\n"
+        "1. e4 1-0\n"
+        "[Event \"G2\"]\n"
+        "[Result \"0-1\"]\n\n"
+        "1. d4 0-1\n";
+    auto const off2 = source.find("[Event \"G2\"]");
+
+    pgn::game_stream from_string {source};
+    auto items = collect(from_string);
+    REQUIRE(items.size() == 2);
+    REQUIRE(items[0].ok);
+    CHECK(items[0].event == "G1");
+    CHECK(items[0].result == pgn::result::white);
+    CHECK(items[0].byte_offset == 0);
+    REQUIRE(items[1].ok);
+    CHECK(items[1].event == "G2");
+    CHECK(items[1].result == pgn::result::black);
+    CHECK(items[1].byte_offset == off2);
+    CHECK(source[items[1].byte_offset] == '[');
+    CHECK(items[1].game_location.byte_offset == off2);
+    CHECK(items[1].game_location.line == line_at(source, off2));
+    CHECK(items[1].game_location.column == 1);
+
+    scratch_pgn_file file {source};
+    pgn::game_stream from_file {file.path};
+    auto file_items = collect(from_file);
+    REQUIRE(file_items.size() == 2);
+    check_same_sig(file_items[0], items[0]);
+    check_same_sig(file_items[1], items[1]);
+
+    std::istringstream chunked_input {std::string {source}};
+    pgn::game_stream chunked {chunked_input, {.input_buffer_bytes = 5U}};
+    auto chunked_items = collect(chunked);
+    REQUIRE(chunked_items.size() == 2);
+    check_same_sig(chunked_items[0], items[0]);
+    check_same_sig(chunked_items[1], items[1]);
+}
+
+TEST_CASE("game_stream framing ignores brackets inside quoted tags and comments",
+          "[stream]")
+{
+    // A '[' at column one inside a multi-line tag value or a brace comment
+    // (even with a blank line before it) must not start a new game.
+    constexpr std::string_view source =
+        "[Event \"G1\"]\n"
+        "[Remark \"spans lines\n"
+        "[Not a tag]\"]\n"
+        "[Result \"1-0\"]\n\n"
+        "1. e4 {comment with\n"
+        "\n"
+        "[Event \"fake\"] brackets} 1-0\n";
+
+    pgn::game_stream from_string {source};
+    auto items = collect(from_string);
+    REQUIRE(items.size() == 1);
+    REQUIRE(items[0].ok);
+    CHECK(items[0].event == "G1");
+    CHECK(items[0].result == pgn::result::white);
+    CHECK(items[0].byte_offset == 0);
+
+    std::istringstream chunked_input {std::string {source}};
+    pgn::game_stream chunked {chunked_input, {.input_buffer_bytes = 4U}};
+    auto chunked_items = collect(chunked);
+    REQUIRE(chunked_items.size() == 1);
+    check_same_sig(chunked_items[0], items[0]);
+}
+
+TEST_CASE("game_stream framing ignores quotes inside semicolon notes",
+          "[stream]")
+{
+    // The stray '"' inside the ';' note must not toggle quote framing and
+    // glue game 2 onto game 1.
+    constexpr std::string_view source =
+        "[Event \"G1\"]\n"
+        "[Result \"1-0\"]\n\n"
+        "1. e4 1-0 ; tangled \" quote\n"
+        "[Event \"G2\"]\n"
+        "[Result \"0-1\"]\n\n"
+        "1. d4 0-1\n";
+
+    pgn::game_stream from_string {source};
+    auto items = collect(from_string);
+    REQUIRE(items.size() == 2);
+    REQUIRE(items[0].ok);
+    CHECK(items[0].event == "G1");
+    CHECK(items[0].result == pgn::result::white);
+    REQUIRE(items[1].ok);
+    CHECK(items[1].event == "G2");
+    CHECK(items[1].result == pgn::result::black);
+    CHECK(items[1].byte_offset == source.find("[Event \"G2\"]"));
+
+    std::istringstream chunked_input {std::string {source}};
+    pgn::game_stream chunked {chunked_input, {.input_buffer_bytes = 3U}};
+    auto chunked_items = collect(chunked);
+    REQUIRE(chunked_items.size() == 2);
+    check_same_sig(chunked_items[0], items[0]);
+    check_same_sig(chunked_items[1], items[1]);
+}
+
+TEST_CASE("game_stream percent gap and EOF escape lines are chunk invariant",
+          "[stream][incremental]")
+{
+    // Exercises every percent-line framing case: leading escape lines, gap
+    // escape lines (column one and indented), a semicolon note, adjacent
+    // games, and an unterminated escape line at end of stream.  Every chunk
+    // size must produce exactly the string-mode items.
+    constexpr std::string_view source =
+        "% leading escape\n"
+        "[Event \"G1\"]\n"
+        "[Result \"1-0\"]\n\n"
+        "1. e4 1-0\n"
+        "\n"
+        "% gap escape\n"
+        "    % indented gap escape\n"
+        "[Event \"G2\"]\n"
+        "[Result \"0-1\"]\n\n"
+        "1. d4 0-1 ; note with \" quote\n"
+        "[Event \"G3\"]\n"
+        "[Result \"*\"]\n\n"
+        "1. Nf3 *\n"
+        "\n"
+        "% unterminated tail escape";
+
+    pgn::game_stream from_string {source};
+    auto const want = collect(from_string);
+    REQUIRE(want.size() == 3);
+    CHECK(want[0].event == "G1");
+    CHECK(want[1].event == "G2");
+    CHECK(want[2].event == "G3");
+    CHECK(want[2].result == pgn::result::unknown);
+    CHECK(want[1].byte_offset == source.find("[Event \"G2\"]"));
+    CHECK(want[2].byte_offset == source.find("[Event \"G3\"]"));
+
+    scratch_pgn_file file {source};
+    pgn::game_stream from_file {file.path};
+    auto file_items = collect(from_file);
+    REQUIRE(file_items.size() == want.size());
+    for (std::size_t i = 0; i != want.size(); ++i)
+        check_same_sig(file_items[i], want[i]);
+
+    for (std::size_t chunk = 1; chunk <= source.size(); ++chunk) {
+        INFO("chunk size " << chunk);
+        std::istringstream input {std::string {source}};
+        pgn::game_stream chunked {input, {.input_buffer_bytes = chunk}};
+        auto items = collect(chunked);
+        REQUIRE(items.size() == want.size());
+        for (std::size_t i = 0; i != want.size(); ++i)
+            check_same_sig(items[i], want[i]);
+    }
+}
+
+TEST_CASE("game_stream ends cleanly on percent-only input", "[stream]")
+{
+    // A stream made only of escape lines yields no games and no error.
+    constexpr std::string_view source =
+        "% the whole stream is escape lines\n% including the last one";
+
+    pgn::game_stream from_string {source};
+    CHECK(collect(from_string).empty());
+
+    std::istringstream chunked_input {std::string {source}};
+    pgn::game_stream chunked {chunked_input, {.input_buffer_bytes = 3U}};
+    CHECK(collect(chunked).empty());
+
+    scratch_pgn_file file {source};
+    pgn::game_stream from_file {file.path};
+    CHECK(collect(from_file).empty());
+}
+
+TEST_CASE("game_stream resynchronizes after oversized record within recovery budget",
+          "[incremental]")
+{
+    // Game 2 is oversized: its brace comment never closes, so framing cannot
+    // find the record's end.  A valid blank-line-separated game follows within
+    // the recovery budget; the stream must report the oversized record once
+    // at its exact start and resume there.  Recovery budgets are only settable
+    // on the istream constructor.
+    std::string const source =
+        "[Event \"G1\"]\n[Result \"1-0\"]\n\n1. e4 1-0\n\n"
+        "[Event \"Bad\"]\n[Result \"1-0\"]\n\n"
+        "{ malformed comment never closed\n"
+        "[Event \"Swallowed\"]\n[Result \"*\"]\n\n1. e4 *\n\n"
+        "[Event \"G3\"]\n[Result \"0-1\"]\n\n1. d4 0-1\n";
+    auto const bad = source.find("[Event \"Bad\"]");
+    auto const g3 = source.find("[Event \"G3\"]");
+
+    pgn::parse_options options;
+    options.max_game_bytes = 64;
+    options.max_recovery_bytes = 512;
+    options.input_buffer_bytes = 5;
+
+    std::istringstream input {source};
+    pgn::game_stream stream {input, options};
+    auto items = collect(stream);
+    REQUIRE(items.size() == 3);
+    REQUIRE(items[0].ok);
+    CHECK(items[0].event == "G1");
+    CHECK(items[0].byte_offset == 0);
+    REQUIRE_FALSE(items[1].ok);
+    CHECK(items[1].code == pgn::parse_error::input_limit);
+    CHECK(items[1].byte_offset == bad);
+    CHECK(items[1].error_location.byte_offset == bad);
+    CHECK(items[1].error_location.line == line_at(source, bad));
+    CHECK(items[1].error_location.column == 1);
+    REQUIRE(items[2].ok);
+    CHECK(items[2].event == "G3");
+    CHECK(items[2].result == pgn::result::black);
+    CHECK(items[2].byte_offset == g3);
+    CHECK(items[2].game_location.byte_offset == g3);
+    CHECK(items[2].game_location.line == line_at(source, g3));
+    CHECK(items[2].game_location.column == 1);
+}
+
+TEST_CASE("game_stream prefers real boundaries to recovery candidates in comments",
+          "[incremental]")
+{
+    std::string const oversized =
+        "[Event \"oversized\"]\n\n1. e4 {" + std::string(64, 'x')
+        + "\n\n[Event \"fake\"]\n\n1. d4 *\n} *\n";
+    for (bool following_game : {false, true}) {
+        auto const source = oversized + (following_game ? "[Event \"real\"]\n\n*\n" : "");
+        for (auto const chunk : {1U, 7U, 256U}) {
+            CAPTURE(following_game, chunk);
+            std::istringstream input {source};
+            pgn::game_stream stream {input, {.input_buffer_bytes = chunk,
+                                             .max_game_bytes = 64,
+                                             .max_recovery_bytes = 256}};
+            auto const items = collect(stream);
+            REQUIRE(items.size() == (following_game ? 2U : 1U));
+            REQUIRE_FALSE(items[0].ok);
+            CHECK(items[0].code == pgn::parse_error::input_limit);
+            if (following_game) {
+                REQUIRE(items[1].ok);
+                CHECK(items[1].event == "real");
+                CHECK(items[1].byte_offset == oversized.size());
+            }
+        }
+    }
+}
+
+TEST_CASE("game_stream reports recovery_limit when recovery budget is exhausted",
+          "[incremental]")
+{
+    // The oversized record has no plausible boundary within max_recovery_bytes,
+    // so the stream terminates with one recovery_limit item at the exact byte,
+    // line and column where the game budget ran out — and nothing after it.
+    std::string const source =
+        "[Event \"G1\"]\n[Result \"1-0\"]\n\n1. e4 1-0\n\n"
+        "[Event \"Bad\"]\n[Result \"1-0\"]\n\n{ "
+        + std::string(200, 'x') + "\n\n[Event \"too far\"]\n\n*\n";
+    auto const bad = source.find("[Event \"Bad\"]");
+    auto const limit_off = bad + 64;
+
+    pgn::parse_options options;
+    options.max_game_bytes = 64;
+    options.max_recovery_bytes = 48;
+    for (auto const chunk : {5U, 512U}) {
+        CAPTURE(chunk);
+        options.input_buffer_bytes = chunk;
+        std::istringstream input {source};
+        pgn::game_stream stream {input, options};
+        auto items = collect(stream);
+        REQUIRE(items.size() == 2);
+        REQUIRE(items[0].ok);
+        CHECK(items[0].event == "G1");
+        REQUIRE_FALSE(items[1].ok);
+        CHECK(items[1].code == pgn::parse_error::recovery_limit);
+        CHECK(items[1].byte_offset == bad);
+        CHECK(items[1].error_location.byte_offset == limit_off);
+        CHECK(items[1].error_location.line == line_at(source, limit_off));
+        CHECK(items[1].error_location.column == column_at(source, limit_off));
+    }
+}
+
+TEST_CASE("game_stream reports input_limit at record start for oversized EOF record",
+          "[incremental]")
+{
+    // The oversized record runs to EOF with no boundary anywhere: the actual
+    // issue (record exceeds max_game_bytes) is reported once at the record
+    // start, not recovery_limit, because the recovery budget was not used up.
+    std::string const source =
+        "[Event \"G1\"]\n[Result \"1-0\"]\n\n1. e4 1-0\n\n"
+        "[Event \"Bad\"]\n[Result \"1-0\"]\n\n{ "
+        + std::string(80, 'x');
+    auto const bad = source.find("[Event \"Bad\"]");
+
+    pgn::parse_options options;
+    options.max_game_bytes = 64;
+    options.max_recovery_bytes = 512;
+    options.input_buffer_bytes = 7;
+
+    std::istringstream input {source};
+    pgn::game_stream stream {input, options};
+    auto items = collect(stream);
+    REQUIRE(items.size() == 2);
+    REQUIRE(items[0].ok);
+    CHECK(items[0].event == "G1");
+    REQUIRE_FALSE(items[1].ok);
+    CHECK(items[1].code == pgn::parse_error::input_limit);
+    CHECK(items[1].byte_offset == bad);
+    CHECK(items[1].error_location.byte_offset == bad);
+    CHECK(items[1].error_location.line == line_at(source, bad));
+    CHECK(items[1].error_location.column == 1);
+}
+
+TEST_CASE("game_stream validates parse_options and prefailed streams",
+          "[stream]")
+{
+    auto invalid = [&](pgn::parse_options options)
+    {
+        std::istringstream input {std::string {two_games_pgn}};
+        pgn::game_stream stream {input, options};
+        auto items = collect(stream);
+        REQUIRE(items.size() == 1);
+        REQUIRE_FALSE(items[0].ok);
+        CHECK(items[0].code == pgn::parse_error::input_limit);
+    };
+
+    pgn::parse_options options;
+    options.input_buffer_bytes = 0;
+    invalid(options);
+
+    options = {};
+    options.max_game_bytes = 0;
+    invalid(options);
+
+    options = {};
+    options.max_recovery_bytes = 0;
+    invalid(options);
+
+    options = {};
+    options.max_game_bytes = std::numeric_limits<std::size_t>::max();
+    options.max_recovery_bytes = 1;
+    invalid(options);
+
+    options = {};
+    options.input_buffer_bytes =
+        static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max())
+        + 1U;
+    invalid(options);
+
+    // A stream that already carries badbit reports io_error exactly once.
+    std::istringstream bad_input {std::string {two_games_pgn}};
+    bad_input.setstate(std::ios::badbit);
+    pgn::game_stream bad_stream {bad_input, {}};
+    auto bad_items = collect(bad_stream);
+    REQUIRE(bad_items.size() == 1);
+    REQUIRE_FALSE(bad_items[0].ok);
+    CHECK(bad_items[0].code == pgn::parse_error::io_error);
+    CHECK(bad_items[0].byte_offset == 0);
+
+    // A non-EOF failure must not be mistaken for an empty archive.
+    std::istringstream failed_input {std::string {two_games_pgn}};
+    failed_input.setstate(std::ios::failbit);
+    pgn::game_stream failed_stream {failed_input, {}};
+    auto failed_items = collect(failed_stream);
+    REQUIRE(failed_items.size() == 1);
+    REQUIRE_FALSE(failed_items[0].ok);
+    CHECK(failed_items[0].code == pgn::parse_error::io_error);
+}
+
+TEST_CASE("game_stream positions track exactly across many games",
+          "[stream][incremental]")
+{
+    // Location tracking is incremental, so positions stay exact at scale in
+    // both whole-buffer and chunked modes.
+    constexpr std::size_t total = 2000;
+    std::string source;
+    std::vector<std::size_t> starts;
+    source.reserve(total * 48);
+    for (std::size_t i = 0; i != total; ++i) {
+        starts.push_back(source.size());
+        source += "[Event \"G";
+        source += std::to_string(i);
+        source += "\"]\n[Result \"1-0\"]\n\n1. e4 1-0\n\n";
+    }
+
+    pgn::game_stream from_string {std::string_view {source}};
+    std::size_t index = 0;
+    for (auto it = from_string.begin(); it != from_string.end(); ++it) {
+        REQUIRE(it->has_value());
+        CHECK(it.byte_offset() == starts[index]);
+        CHECK(it->value().location.byte_offset == starts[index]);
+        CHECK(it->value().location.line == 5 * index + 1);
+        CHECK(it->value().location.column == 1);
+        ++index;
+    }
+    CHECK(index == total);
+
+    std::istringstream input {source};
+    pgn::game_stream chunked {input, {.input_buffer_bytes = 97U}};
+    index = 0;
+    for (auto it = chunked.begin(); it != chunked.end(); ++it) {
+        REQUIRE(it->has_value());
+        CHECK(it.byte_offset() == starts[index]);
+        CHECK(it->value().location.byte_offset == starts[index]);
+        CHECK(it->value().location.line == 5 * index + 1);
+        CHECK(it->value().location.column == 1);
+        ++index;
+    }
+    CHECK(index == total);
+}
+
+TEST_CASE("incremental game_stream is chunk invariant", "[incremental]")
+{
+    constexpr std::string_view source =
+        "[Event \"München\"]\n[Result \"1-0\"]\n\n"
+        "1. e4 {split me} (1... -- $7) 1-0\n\n"
+        "[Event \"two\"]\n[Result \"0-1\"]\n\n1. d4 0-1\n";
+    std::vector<pgn::game> baseline;
+    for (auto& value : pgn::game_stream {source}) {
+        REQUIRE(value.has_value());
+        baseline.push_back(std::move(*value));
+    }
+    for (std::size_t chunk = 1; chunk != 12; ++chunk) {
+        std::istringstream input {std::string {source}};
+        std::vector<pgn::game> games;
+        for (auto& value : pgn::game_stream {input, {.input_buffer_bytes = chunk}}) {
+            REQUIRE(value.has_value());
+            games.push_back(std::move(*value));
+        }
+        REQUIRE(games.size() == baseline.size());
+        CHECK(games[0].tags[0].value == baseline[0].tags[0].value);
+        CHECK(games[0].moves[0].comment == baseline[0].moves[0].comment);
+        CHECK(games[0].moves[0].variations[0].moves[0].san == "--");
+        CHECK(games[1].result == pgn::result::black);
+    }
+}
+
+TEST_CASE("incremental game_stream recovers after malformed game", "[incremental]")
+{
+    std::istringstream input {std::string {three_games_bad_middle}};
+    std::vector<tl::expected<pgn::game, pgn::parse_error>> values;
+    for (auto& value : pgn::game_stream {input, {.input_buffer_bytes = 5U}})
+        values.push_back(std::move(value));
+    REQUIRE(values.size() == 3);
+    REQUIRE(values[0].has_value());
+    REQUIRE_FALSE(values[1].has_value());
+    CHECK(values[1].error() == pgn::parse_error::syntax_error);
+    CHECK(values[1].error().location.byte_offset > 0);
+    REQUIRE(values[2].has_value());
+    CHECK(values[2]->tags[0].value == "Good 2");
+}
+
+TEST_CASE("incremental game_stream reports limit positions", "[incremental]")
+{
+    constexpr std::string_view source =
+        "[Event \"x\"]\n[Result \"*\"]\n\n1. e4 {too long} *\n";
+    std::istringstream input {std::string {source}};
+    pgn::parse_options options;
+    options.input_buffer_bytes = 2;
+    options.max_comment_bytes = 3;
+    pgn::game_stream stream {input, options};
+    auto it = stream.begin();
+    REQUIRE(it != std::default_sentinel);
+    REQUIRE_FALSE(it->has_value());
+    CHECK(it->error() == pgn::parse_error::comment_limit);
+    CHECK(it->error().location.byte_offset > source.find("{"));
+    CHECK(it->error().location.line == 4);
+}
+
+TEST_CASE("incremental game_stream enforces structural limits", "[incremental]")
+{
+    auto check = [](std::string_view source,
+                    pgn::parse_options options,
+                    pgn::parse_error::code expected)
+    {
+        std::istringstream input {std::string {source}};
+        pgn::game_stream stream {input, options};
+        auto it = stream.begin();
+        REQUIRE(it != stream.end());
+        REQUIRE_FALSE(it->has_value());
+        CHECK(it->error() == expected);
+        CHECK(it->error().location.byte_offset < source.size());
+    };
+
+    auto options = pgn::parse_options {.input_buffer_bytes = 2U};
+    options.max_tag_bytes = 1;
+    check("[Event \"xx\"] [Result \"*\"] *", options,
+          pgn::parse_error::tag_limit);
+
+    options = {.input_buffer_bytes = 2U};
+    options.max_token_bytes = 1;
+    check("[Event \"x\"] [Result \"*\"] 1. e4 *", options,
+          pgn::parse_error::token_limit);
+
+    options = {.input_buffer_bytes = 2U};
+    options.max_moves = 1;
+    check("[Event \"x\"] [Result \"*\"] 1. e4 e5 *", options,
+          pgn::parse_error::move_limit);
+
+    options = {.input_buffer_bytes = 2U};
+    options.max_variation_depth = 0;
+    check("[Event \"x\"] [Result \"*\"] 1. e4 (1. d4) *", options,
+          pgn::parse_error::variation_depth_limit);
+
+    options = {.input_buffer_bytes = 2U};
+    options.max_variations = 0;
+    check("[Event \"x\"] [Result \"*\"] 1. e4 (1. d4) *", options,
+          pgn::parse_error::variation_count_limit);
+
+    options = {.input_buffer_bytes = 2U};
+    options.max_game_bytes = 8;
+    check("[Event \"x\"] [Result \"*\"] 1. e4 *", options,
+          pgn::parse_error::input_limit);
 }
 
 TEST_CASE("100K synthetic games parsed under 10 seconds", "[.][throughput]")

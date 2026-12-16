@@ -83,7 +83,8 @@ struct tag_pair {
         + dsl::lit_c<']'>;
     static constexpr auto value = lexy::callback<pgn::tag>(
         [](std::string key, std::string val) {
-            return pgn::tag{std::move(key), std::move(val)};
+            pgn::tag tag {std::move(key), std::move(val)};
+            return tag;
         });
 };
 
@@ -184,7 +185,9 @@ struct variation_rule {
         + dsl::lit_c<')'>;
     static constexpr auto value = lexy::callback<pgn::variation>(
         [](std::vector<pgn::move_node> moves) {
-            return pgn::variation{std::move(moves)};
+            pgn::variation variation;
+            variation.moves = std::move(moves);
+            return variation;
         });
 };
 
@@ -261,7 +264,11 @@ struct game_rule {
         [](std::vector<pgn::tag> tags,
            std::vector<pgn::move_node> moves,
            pgn::result res) {
-            return pgn::game{std::move(tags), std::move(moves), res};
+            pgn::game game;
+            game.tags = std::move(tags);
+            game.moves = std::move(moves);
+            game.result = res;
+            return game;
         });
 };
 
