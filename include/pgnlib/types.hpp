@@ -7,21 +7,31 @@
 #include <string>
 #include <vector>
 
-namespace pgn {
+namespace pgn
+{
 
 using u8 = std::uint8_t;
 
-enum class result : u8 { white, black, draw, unknown };
+enum class result : u8
+{
+    white,
+    black,
+    draw,
+    unknown
+};
 
-struct source_location {
+struct source_location
+{
     std::size_t byte_offset = 0;
     std::size_t line = 1;
     std::size_t column = 1;
 };
 
 // Comparing with a code ignores the source location.
-struct parse_error {
-    enum code : u8 {
+struct parse_error
+{
+    enum code : u8
+    {
         file_not_found,
         syntax_error,
         input_limit,
@@ -40,8 +50,10 @@ struct parse_error {
 
     constexpr parse_error(code value_ = syntax_error,
                           source_location location_ = {})
-        : value(value_), location(location_)
-    {}
+        : value(value_)
+        , location(location_)
+    {
+    }
 
     friend constexpr bool operator==(parse_error lhs, parse_error rhs)
     {
@@ -60,20 +72,28 @@ struct parse_error {
     }
 };
 
-struct nag {
+struct nag
+{
     int value;
 };
 
-struct tag {
+struct tag
+{
     std::string key;
     std::string value;
     source_location location {};
 };
 
-enum class annotation_kind : u8 { comment, nag, variation };
+enum class annotation_kind : u8
+{
+    comment,
+    nag,
+    variation
+};
 
 // Stored in source order; variation_index indexes move_node::variations.
-struct annotation {
+struct annotation
+{
     annotation_kind kind;
     std::string comment;
     nag nag_value {0};
@@ -81,29 +101,33 @@ struct annotation {
     source_location location {};
 };
 
-struct comment {
+struct comment
+{
     std::string text;
     source_location location {};
 };
 
 struct move_node;
 
-struct variation {
+struct variation
+{
     std::vector<move_node> moves;
     std::vector<comment> leading_comments;
 };
 
-struct move_node {
-    int number;                        // 0 when no explicit move number present
-    std::string san;                   // exact SAN token, including punctuation
-    std::optional<std::string> comment; // compatibility view of all comments
+struct move_node
+{
+    int number;  // 0 when no explicit move number present
+    std::string san;  // exact SAN token, including punctuation
+    std::optional<std::string> comment;  // compatibility view of all comments
     std::vector<nag> nags;
     std::vector<variation> variations;
     std::vector<annotation> annotations;
     source_location location {};
 };
 
-struct game {
+struct game
+{
     std::vector<tag> tags;
     std::vector<move_node> moves;
     result result {result::unknown};
@@ -112,6 +136,6 @@ struct game {
     source_location location {};
 };
 
-} // namespace pgn
+}  // namespace pgn
 
-#endif // PGNLIB_TYPES_HPP
+#endif  // PGNLIB_TYPES_HPP

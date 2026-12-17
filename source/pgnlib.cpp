@@ -87,7 +87,9 @@ struct fidelity_parser
     void skip_space()
     {
         for (;;) {
-            while (!at_end() && (peek() == ' ' || peek() == '\t' || peek() == '\r' || peek() == '\n'))
+            while (!at_end()
+                   && (peek() == ' ' || peek() == '\t' || peek() == '\r'
+                       || peek() == '\n'))
                 take();
             // % escape lines apply at column one only, per the PGN standard;
             // a mid-line '%' is junk input and is rejected by the token rules.
@@ -117,10 +119,7 @@ struct fidelity_parser
     {
         return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
     }
-    static bool is_digit(char c)
-    {
-        return c >= '0' && c <= '9';
-    }
+    static bool is_digit(char c) { return c >= '0' && c <= '9'; }
     // Tag keys are identifiers, as in grammar.hpp tag_key.
     static bool is_tag_key(std::string_view key)
     {
@@ -141,8 +140,8 @@ struct fidelity_parser
         if (token.empty() || !is_alpha(token[0]))
             return false;
         for (char c : token.substr(1)) {
-            if (!(is_alpha(c) || is_digit(c) || c == '-' || c == '+'
-                  || c == '#' || c == '=' || c == '!' || c == '?'))
+            if (!(is_alpha(c) || is_digit(c) || c == '-' || c == '+' || c == '#'
+                  || c == '=' || c == '!' || c == '?'))
                 return false;
         }
         return true;
@@ -175,7 +174,8 @@ struct fidelity_parser
     // U+10FFFF, or truncation (the set lexy's code_point rejects).
     [[nodiscard]] std::size_t utf8_length() const
     {
-        auto const byte = [&](std::size_t i) -> unsigned {
+        auto const byte = [&](std::size_t i) -> unsigned
+        {
             return index + i < text.size()
                 ? static_cast<unsigned char>(text[index + i])
                 : 0U;
@@ -188,12 +188,16 @@ struct fidelity_parser
             len = 2;
         } else if (lead >= 0xE0 && lead <= 0xEF) {
             len = 3;
-            if (lead == 0xE0) lo = 0xA0;
-            if (lead == 0xED) hi = 0x9F;
+            if (lead == 0xE0)
+                lo = 0xA0;
+            if (lead == 0xED)
+                hi = 0x9F;
         } else if (lead >= 0xF0 && lead <= 0xF4) {
             len = 4;
-            if (lead == 0xF0) lo = 0x90;
-            if (lead == 0xF4) hi = 0x8F;
+            if (lead == 0xF0)
+                lo = 0x90;
+            if (lead == 0xF4)
+                hi = 0x8F;
         } else {
             return 0;
         }
@@ -207,7 +211,8 @@ struct fidelity_parser
     // Appends the next character (a whole UTF-8 sequence if non-ASCII) to
     // `value`.  Fails with `limit_code` once `value` would exceed `limit`
     // bytes, and with syntax_error at the lead byte on malformed UTF-8.
-    [[nodiscard]] auto take_text_char(std::string& value, std::size_t limit,
+    [[nodiscard]] auto take_text_char(std::string& value,
+                                      std::size_t limit,
                                       pgn::parse_error::code limit_code)
         -> std::optional<pgn::parse_error>
     {
@@ -215,7 +220,8 @@ struct fidelity_parser
         if (static_cast<unsigned char>(peek()) >= 0x80) {
             len = utf8_length();
             if (len == 0)
-                return pgn::parse_error {pgn::parse_error::syntax_error, location()};
+                return pgn::parse_error {pgn::parse_error::syntax_error,
+                                         location()};
         }
         if (value.size() + len > limit)
             return pgn::parse_error {limit_code, location()};
@@ -229,12 +235,14 @@ struct fidelity_parser
         take();
         std::string value;
         while (!at_end() && peek() != '}') {
-            if (auto err = take_text_char(value, options.max_comment_bytes,
+            if (auto err = take_text_char(value,
+                                          options.max_comment_bytes,
                                           pgn::parse_error::comment_limit))
                 return tl::unexpected(*err);
         }
         if (!take_if('}'))
-            return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, location()});
+            return tl::unexpected(
+                pgn::parse_error {pgn::parse_error::syntax_error, location()});
         return pgn::comment {std::move(value), where};
     }
     // ; rest-of-line comment: runs to the next newline (not consumed).  A
@@ -245,7 +253,8 @@ struct fidelity_parser
         take();
         std::string value;
         while (!at_end() && peek() != '\n') {
-            if (auto err = take_text_char(value, options.max_comment_bytes,
+            if (auto err = take_text_char(value,
+                                          options.max_comment_bytes,
                                           pgn::parse_error::comment_limit))
                 return tl::unexpected(*err);
         }
@@ -253,17 +262,21 @@ struct fidelity_parser
             value.pop_back();
         return pgn::comment {std::move(value), where};
     }
-    auto parse_token() -> tl::expected<std::pair<std::string, pgn::source_location>, pgn::parse_error>
+    auto parse_token()
+        -> tl::expected<std::pair<std::string, pgn::source_location>,
+                        pgn::parse_error>
     {
         auto where = location();
         std::string value;
         while (!is_boundary(peek())) {
             if (value.size() == options.max_token_bytes)
-                return tl::unexpected(pgn::parse_error {pgn::parse_error::token_limit, location()});
+                return tl::unexpected(pgn::parse_error {
+                    pgn::parse_error::token_limit, location()});
             value.push_back(take());
         }
         if (value.empty())
-            return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, where});
+            return tl::unexpected(
+                pgn::parse_error {pgn::parse_error::syntax_error, where});
         return std::pair {std::move(value), where};
     }
     auto parse_tag() -> tl::expected<pgn::tag, pgn::parse_error>
@@ -275,43 +288,55 @@ struct fidelity_parser
         if (!key)
             return tl::unexpected(key.error());
         if (!is_tag_key(key->first))
-            return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, key->second});
+            return tl::unexpected(
+                pgn::parse_error {pgn::parse_error::syntax_error, key->second});
         skip_space();
         if (!take_if('"'))
-            return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, location()});
+            return tl::unexpected(
+                pgn::parse_error {pgn::parse_error::syntax_error, location()});
         std::string value;
         while (!at_end() && peek() != '"') {
             if (static_cast<unsigned char>(peek()) >= 0x80) {
-                if (auto err = take_text_char(value, options.max_tag_bytes,
+                if (auto err = take_text_char(value,
+                                              options.max_tag_bytes,
                                               pgn::parse_error::tag_limit))
                     return tl::unexpected(*err);
                 continue;
             }
             if (value.size() == options.max_tag_bytes)
-                return tl::unexpected(pgn::parse_error {pgn::parse_error::tag_limit, location()});
+                return tl::unexpected(
+                    pgn::parse_error {pgn::parse_error::tag_limit, location()});
             auto c = take();
             if (c == '\\') {
                 if (at_end())
-                    return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, location()});
+                    return tl::unexpected(pgn::parse_error {
+                        pgn::parse_error::syntax_error, location()});
                 c = take();
                 if (c != '"' && c != '\\')  // only \" and \\ are valid escapes
-                    return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, location()});
+                    return tl::unexpected(pgn::parse_error {
+                        pgn::parse_error::syntax_error, location()});
             }
             value.push_back(c);
         }
         if (!take_if('"'))
-            return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, location()});
+            return tl::unexpected(
+                pgn::parse_error {pgn::parse_error::syntax_error, location()});
         skip_space();
         if (!take_if(']'))
-            return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, location()});
+            return tl::unexpected(
+                pgn::parse_error {pgn::parse_error::syntax_error, location()});
         return pgn::tag {std::move(key->first), std::move(value), where};
     }
     static std::optional<pgn::result> result_of(std::string_view token)
     {
-        if (token == "1-0") return pgn::result::white;
-        if (token == "0-1") return pgn::result::black;
-        if (token == "1/2-1/2") return pgn::result::draw;
-        if (token == "*") return pgn::result::unknown;
+        if (token == "1-0")
+            return pgn::result::white;
+        if (token == "0-1")
+            return pgn::result::black;
+        if (token == "1/2-1/2")
+            return pgn::result::draw;
+        if (token == "*")
+            return pgn::result::unknown;
         return std::nullopt;
     }
     static std::optional<int> move_number_of(std::string_view token)
@@ -320,9 +345,11 @@ struct fidelity_parser
         if (dot == std::string_view::npos || dot == 0)
             return std::nullopt;
         for (auto c : token.substr(0, dot))
-            if (c < '0' || c > '9') return std::nullopt;
+            if (c < '0' || c > '9')
+                return std::nullopt;
         for (auto c : token.substr(dot))
-            if (c != '.') return std::nullopt;
+            if (c != '.')
+                return std::nullopt;
         int value = 0;
         for (auto c : token.substr(0, dot)) {
             if (value > (std::numeric_limits<int>::max() - (c - '0')) / 10)
@@ -333,7 +360,11 @@ struct fidelity_parser
     }
     void add_comment(pgn::move_node& move, pgn::comment const& comment)
     {
-        move.annotations.push_back({pgn::annotation_kind::comment, comment.text, {}, 0, comment.location});
+        move.annotations.push_back({pgn::annotation_kind::comment,
+                                    comment.text,
+                                    {},
+                                    0,
+                                    comment.location});
         if (move.comment)
             *move.comment += " " + comment.text;
         else
@@ -343,7 +374,9 @@ struct fidelity_parser
                         std::size_t variation_depth,
                         std::vector<pgn::comment>& leading,
                         std::vector<pgn::comment>* trailing = nullptr)
-        -> tl::expected<std::pair<std::vector<pgn::move_node>, std::optional<pgn::result>>, pgn::parse_error>
+        -> tl::expected<
+            std::pair<std::vector<pgn::move_node>, std::optional<pgn::result>>,
+            pgn::parse_error>
     {
         std::vector<pgn::move_node> sequence;
         std::optional<pgn::result> game_result;
@@ -352,46 +385,65 @@ struct fidelity_parser
             skip_space();
             if (at_end()) {
                 if (in_variation)
-                    return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, location()});
+                    return tl::unexpected(pgn::parse_error {
+                        pgn::parse_error::syntax_error, location()});
                 return std::pair {std::move(sequence), game_result};
             }
             if (peek() == ')') {
                 if (!in_variation)
-                    return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, location()});
+                    return tl::unexpected(pgn::parse_error {
+                        pgn::parse_error::syntax_error, location()});
                 take();
                 return std::pair {std::move(sequence), game_result};
             }
             if (peek() == '{') {
                 auto comment = parse_comment();
-                if (!comment) return tl::unexpected(comment.error());
-                if (sequence.empty()) leading.push_back(std::move(*comment));
-                else add_comment(sequence.back(), *comment);
+                if (!comment)
+                    return tl::unexpected(comment.error());
+                if (sequence.empty())
+                    leading.push_back(std::move(*comment));
+                else
+                    add_comment(sequence.back(), *comment);
                 continue;
             }
             if (peek() == ';') {
                 auto comment = parse_line_comment();
-                if (!comment) return tl::unexpected(comment.error());
-                if (sequence.empty()) leading.push_back(std::move(*comment));
-                else add_comment(sequence.back(), *comment);
+                if (!comment)
+                    return tl::unexpected(comment.error());
+                if (sequence.empty())
+                    leading.push_back(std::move(*comment));
+                else
+                    add_comment(sequence.back(), *comment);
                 continue;
             }
             if (peek() == '(') {
                 auto where = location();
                 if (sequence.empty())
-                    return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, where});
+                    return tl::unexpected(pgn::parse_error {
+                        pgn::parse_error::syntax_error, where});
                 if (++variations > options.max_variations)
-                    return tl::unexpected(pgn::parse_error {pgn::parse_error::variation_count_limit, where});
+                    return tl::unexpected(pgn::parse_error {
+                        pgn::parse_error::variation_count_limit, where});
                 if (variation_depth == options.max_variation_depth)
-                    return tl::unexpected(pgn::parse_error {pgn::parse_error::variation_depth_limit, where});
+                    return tl::unexpected(pgn::parse_error {
+                        pgn::parse_error::variation_depth_limit, where});
                 take();
                 std::vector<pgn::comment> child_leading;
-                auto child = parse_sequence(true, variation_depth + 1, child_leading);
-                if (!child) return tl::unexpected(child.error());
+                auto child =
+                    parse_sequence(true, variation_depth + 1, child_leading);
+                if (!child)
+                    return tl::unexpected(child.error());
                 if (child->second)
-                    return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, where});
+                    return tl::unexpected(pgn::parse_error {
+                        pgn::parse_error::syntax_error, where});
                 auto& node = sequence.back();
-                node.variations.push_back({std::move(child->first), std::move(child_leading)});
-                node.annotations.push_back({pgn::annotation_kind::variation, {}, {}, node.variations.size() - 1, where});
+                node.variations.push_back(
+                    {std::move(child->first), std::move(child_leading)});
+                node.annotations.push_back({pgn::annotation_kind::variation,
+                                            {},
+                                            {},
+                                            node.variations.size() - 1,
+                                            where});
                 continue;
             }
             if (peek() == '$') {
@@ -399,35 +451,52 @@ struct fidelity_parser
                 take();
                 auto number = parse_token();
                 if (!number || sequence.empty())
-                    return tl::unexpected(number ? pgn::parse_error {pgn::parse_error::syntax_error, where} : number.error());
+                    return tl::unexpected(
+                        number
+                            ? pgn::parse_error {pgn::parse_error::syntax_error,
+                                                where}
+                            : number.error());
                 int nag = 0;
                 for (auto c : number->first) {
-                    if (c < '0' || c > '9' || nag > (std::numeric_limits<int>::max() - (c - '0')) / 10)
-                        return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, where});
+                    if (c < '0' || c > '9'
+                        || nag > (std::numeric_limits<int>::max() - (c - '0'))
+                                / 10)
+                        return tl::unexpected(pgn::parse_error {
+                            pgn::parse_error::syntax_error, where});
                     nag = nag * 10 + (c - '0');
                 }
                 if (nag > 255)  // NAGs are 0..255, as in grammar.hpp nag_rule
-                    return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, where});
+                    return tl::unexpected(pgn::parse_error {
+                        pgn::parse_error::syntax_error, where});
                 sequence.back().nags.push_back({nag});
-                sequence.back().annotations.push_back({pgn::annotation_kind::nag, {}, {nag}, 0, where});
+                sequence.back().annotations.push_back(
+                    {pgn::annotation_kind::nag, {}, {nag}, 0, where});
                 continue;
             }
             auto token = parse_token();
-            if (!token) return tl::unexpected(token.error());
+            if (!token)
+                return tl::unexpected(token.error());
             if (auto res = result_of(token->first)) {
                 if (in_variation)
-                    return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, token->second});
+                    return tl::unexpected(pgn::parse_error {
+                        pgn::parse_error::syntax_error, token->second});
                 game_result = *res;
                 skip_space();
                 while (!at_end() && (peek() == '{' || peek() == ';')) {
-                    auto comment = peek() == '{' ? parse_comment() : parse_line_comment();
-                    if (!comment) return tl::unexpected(comment.error());
-                    if (trailing != nullptr) trailing->push_back(std::move(*comment));
-                    else return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, comment->location});
+                    auto comment =
+                        peek() == '{' ? parse_comment() : parse_line_comment();
+                    if (!comment)
+                        return tl::unexpected(comment.error());
+                    if (trailing != nullptr)
+                        trailing->push_back(std::move(*comment));
+                    else
+                        return tl::unexpected(pgn::parse_error {
+                            pgn::parse_error::syntax_error, comment->location});
                     skip_space();
                 }
                 if (!at_end())
-                    return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, location()});
+                    return tl::unexpected(pgn::parse_error {
+                        pgn::parse_error::syntax_error, location()});
                 return std::pair {std::move(sequence), game_result};
             }
             if (auto number = move_number_of(token->first)) {
@@ -435,16 +504,30 @@ struct fidelity_parser
                 continue;
             }
             if (++moves > options.max_moves)
-                return tl::unexpected(pgn::parse_error {pgn::parse_error::move_limit, token->second});
+                return tl::unexpected(pgn::parse_error {
+                    pgn::parse_error::move_limit, token->second});
             if (auto glued = split_glued_move(token->first)) {
                 next_number = glued->first;
-                sequence.push_back({next_number, std::string {glued->second}, std::nullopt, {}, {}, {}, token->second});
+                sequence.push_back({next_number,
+                                    std::string {glued->second},
+                                    std::nullopt,
+                                    {},
+                                    {},
+                                    {},
+                                    token->second});
             } else if (is_san_token(token->first)) {
-                sequence.push_back({next_number, std::move(token->first), std::nullopt, {}, {}, {}, token->second});
+                sequence.push_back({next_number,
+                                    std::move(token->first),
+                                    std::nullopt,
+                                    {},
+                                    {},
+                                    {},
+                                    token->second});
             } else {
                 // Malformed SAN shape (e.g. "<junk>", "...", "0-0") — reject
                 // instead of silently storing junk as a move.
-                return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error, token->second});
+                return tl::unexpected(pgn::parse_error {
+                    pgn::parse_error::syntax_error, token->second});
             }
             next_number = 0;
         }
@@ -458,14 +541,19 @@ struct fidelity_parser
         skip_space();
         while (peek() == '[') {
             auto tag = parse_tag();
-            if (!tag) return tl::unexpected(tag.error());
+            if (!tag)
+                return tl::unexpected(tag.error());
             game.tags.push_back(std::move(*tag));
             skip_space();
         }
-        if (game.tags.empty()) return failure(pgn::parse_error::syntax_error);
-        auto moves_result = parse_sequence(false, 0, game.leading_comments, &game.trailing_comments);
-        if (!moves_result) return tl::unexpected(moves_result.error());
-        if (!moves_result->second) return failure(pgn::parse_error::syntax_error);
+        if (game.tags.empty())
+            return failure(pgn::parse_error::syntax_error);
+        auto moves_result = parse_sequence(
+            false, 0, game.leading_comments, &game.trailing_comments);
+        if (!moves_result)
+            return tl::unexpected(moves_result.error());
+        if (!moves_result->second)
+            return failure(pgn::parse_error::syntax_error);
         game.moves = std::move(moves_result->first);
         game.result = *moves_result->second;
         return game;
@@ -480,7 +568,7 @@ static auto parse_one_game(std::string_view slice,
     return fidelity_parser {slice, options, start}.parse();
 }
 
-} // namespace
+}  // namespace
 
 // ── Eager parsers
 // ─────────────────────────────────────────────────────────────
@@ -588,28 +676,36 @@ namespace
 
 struct split_scan
 {
-    std::size_t pos = 0;             // next byte to examine (offset into sv)
-    bool in_line_skip = false;       // inside a ';' note or '%' escape line
-    bool in_brace = false;           // inside { ... }
-    bool in_quote = false;           // inside " ..."
-    bool quote_escape = false;       // inside "..." right after a backslash
-    bool in_gap = false;             // after a blank line, inside the gap
-    bool in_token = false;           // continue a non-result token across reads
-    bool seen_result = false;        // top-level result token seen in this record
+    std::size_t pos = 0;  // next byte to examine (offset into sv)
+    bool in_line_skip = false;  // inside a ';' note or '%' escape line
+    bool in_brace = false;  // inside { ... }
+    bool in_quote = false;  // inside " ..."
+    bool quote_escape = false;  // inside "..." right after a backslash
+    bool in_gap = false;  // after a blank line, inside the gap
+    bool in_token = false;  // continue a non-result token across reads
+    bool seen_result = false;  // top-level result token seen in this record
     std::size_t variation_depth = 0;
-    std::size_t gap_slice_end = 0;   // record end once the gap confirms
-    std::size_t unclosed_from = 0;   // where the open comment/quote began
+    std::size_t gap_slice_end = 0;  // record end once the gap confirms
+    std::size_t unclosed_from = 0;  // where the open comment/quote began
 
     // EOF-only recovery candidate inside an open brace comment. The complete
     // tag pair requirement avoids treating arbitrary '[' comment text as a
     // new record. A closing '}' discards the candidate so normal framing wins.
-    enum class tag_candidate_state {
-        none, whitespace, key, after_key, value, escape, after_value,
-        complete, invalid,
+    enum class tag_candidate_state
+    {
+        none,
+        whitespace,
+        key,
+        after_key,
+        value,
+        escape,
+        after_value,
+        complete,
+        invalid,
     };
-    bool brace_newline = false;      // previous line was empty so far (\n [\r]*)
-    bool brace_gap = false;          // after a blank line inside the brace
-    std::size_t brace_gap_end = 0;   // slice end once the candidate confirms
+    bool brace_newline = false;  // previous line was empty so far (\n [\r]*)
+    bool brace_gap = false;  // after a blank line inside the brace
+    std::size_t brace_gap_end = 0;  // slice end once the candidate confirms
     std::size_t brace_candidate_slice_end = 0;
     std::size_t brace_candidate_boundary = 0;
     tag_candidate_state brace_tag = tag_candidate_state::none;
@@ -622,17 +718,14 @@ struct split_scan
     std::size_t brace_hit_slice_end = 0;
     std::size_t brace_hit_boundary = 0;
 
-    bool unclosed() const
-    {
-        return in_brace || in_quote || in_line_skip;
-    }
+    bool unclosed() const { return in_brace || in_quote || in_line_skip; }
 };
 
 struct split_result
 {
     bool found = false;
-    std::size_t slice_end = 0;    // end of the record slice within sv
-    std::size_t boundary = 0;     // start of the next record within sv
+    std::size_t slice_end = 0;  // end of the record slice within sv
+    std::size_t boundary = 0;  // start of the next record within sv
 };
 
 constexpr std::size_t result_undecided = static_cast<std::size_t>(-1);
@@ -670,7 +763,8 @@ void scan_brace_tag_candidate(split_scan& st, char c)
         }
         return;
     }
-    auto whitespace = [&](state next) {
+    auto whitespace = [&](state next)
+    {
         if (is_frame_space(c)) {
             st.brace_tag = next;
             st.brace_tag_line_start = c == '\n';
@@ -685,24 +779,28 @@ void scan_brace_tag_candidate(split_scan& st, char c)
         return false;
     };
     if (st.brace_tag == state::whitespace) {
-        if (whitespace(state::whitespace)) return;
+        if (whitespace(state::whitespace))
+            return;
         st.brace_tag = is_tag_key_start(c) ? state::key : state::invalid;
     } else if (st.brace_tag == state::key) {
         if (is_tag_key_continue(c)) {
             st.brace_tag_line_start = false;
             return;
         }
-        if (whitespace(state::after_key)) return;
+        if (whitespace(state::after_key))
+            return;
         st.brace_tag = c == '"' ? state::value : state::invalid;
     } else if (st.brace_tag == state::after_key) {
-        if (whitespace(state::after_key)) return;
+        if (whitespace(state::after_key))
+            return;
         st.brace_tag = c == '"' ? state::value : state::invalid;
     } else if (st.brace_tag == state::escape) {
         st.brace_tag = (c == '"' || c == '\\') ? state::value : state::invalid;
     } else if (st.brace_tag == state::after_value) {
-        if (whitespace(state::after_value)) return;
+        if (whitespace(state::after_value))
+            return;
         st.brace_tag = c == ']' ? state::complete : state::invalid;
-    } else { // value
+    } else {  // value
         auto const byte = static_cast<unsigned char>(c);
         if (st.brace_utf8_remaining != 0) {
             if (byte < st.brace_utf8_lo || byte > st.brace_utf8_hi) {
@@ -798,7 +896,8 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
                 bool starts_tag_candidate = false;
                 if (st.brace_gap) {
                     if (c == '[') {
-                        st.brace_tag = split_scan::tag_candidate_state::whitespace;
+                        st.brace_tag =
+                            split_scan::tag_candidate_state::whitespace;
                         st.brace_tag_percent = false;
                         st.brace_tag_line_start = false;
                         st.brace_utf8_remaining = 0;
@@ -823,7 +922,8 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
                 if (!starts_tag_candidate)
                     scan_brace_tag_candidate(st, c);
                 if (st.brace_tag == split_scan::tag_candidate_state::complete
-                    && !st.brace_hit_found) {
+                    && !st.brace_hit_found)
+                {
                     st.brace_hit_found = true;
                     st.brace_hit_slice_end = st.brace_candidate_slice_end;
                     st.brace_hit_boundary = st.brace_candidate_boundary;
@@ -848,7 +948,7 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
                 ++st.pos;
                 continue;
             }
-            if (c == '%') {      // lenient: gap escape lines may be indented
+            if (c == '%') {  // lenient: gap escape lines may be indented
                 st.in_line_skip = true;
                 st.unclosed_from = pos;
                 ++st.pos;
@@ -856,7 +956,7 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
             }
             if (c == '[')
                 return {true, st.gap_slice_end, pos};
-            st.in_gap = false;   // not a boundary after all
+            st.in_gap = false;  // not a boundary after all
             continue;
         }
         if (st.in_token) {
@@ -870,14 +970,14 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
             return {true, pos, pos};
         if (c == '\n') {
             if (pos + 1 >= size)
-                return {};        // need more data to decide
+                return {};  // need more data to decide
             auto b1 = pos + 1;
             if (sv[b1] == '\r') {
                 if (b1 + 1 >= size)
                     return {};
                 ++b1;
             }
-            if (sv[b1] == '\n') { // blank line: the inter-game gap starts here
+            if (sv[b1] == '\n') {  // blank line: the inter-game gap starts here
                 st.in_gap = true;
                 st.gap_slice_end = b1 + 1;
                 st.pos = b1 + 1;
@@ -905,7 +1005,7 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
                 continue;
             }
             while (st.pos < size && !is_token_special(sv[st.pos]))
-                ++st.pos;   // no retreat: raw rescans make no token decisions
+                ++st.pos;  // no retreat: raw rescans make no token decisions
             continue;
         }
         if (c == '{') {
@@ -927,7 +1027,7 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
             continue;
         }
         if (c == '%' && (pos == 0 || sv[pos - 1] == '\n')) {
-            st.in_line_skip = true;   // column-one escape lines only
+            st.in_line_skip = true;  // column-one escape lines only
             st.unclosed_from = pos;
             ++st.pos;
             continue;
@@ -942,7 +1042,7 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
         }
         auto const len = result_token_len(sv, pos);
         if (len == result_undecided)
-            return {};                // need more data to decide
+            return {};  // need more data to decide
         if (len != 0) {
             if (st.variation_depth == 0)
                 st.seen_result = true;
@@ -952,7 +1052,7 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
         st.in_token = true;
         ++st.pos;
     }
-    return {};   // no boundary in the data buffered so far
+    return {};  // no boundary in the data buffered so far
 }
 
 }  // namespace
@@ -972,7 +1072,8 @@ pgn_split_game_fast(std::string_view sv)
     // archives). Anything outside the prefix, or any ambiguity within it,
     // falls through to the one-shot scanner on the original view.
     constexpr std::size_t probe_bytes = 4096;
-    auto const probe = sv.substr(0, sv.size() < probe_bytes ? sv.size() : probe_bytes);
+    auto const probe =
+        sv.substr(0, sv.size() < probe_bytes ? sv.size() : probe_bytes);
     auto const boundary = probe.find("\n\n[");
     if (boundary == std::string_view::npos)
         return std::nullopt;
@@ -994,7 +1095,8 @@ pgn_split_game_fast(std::string_view sv)
         // An earlier '[' can start a game after a gap or a result token,
         // including on the same line. Ignore result-like bytes inside quotes.
         if (last_bracket != std::string_view::npos && pos < last_bracket
-            && prefix.substr(pos, hit - pos).find_first_of("01*") != std::string_view::npos)
+            && prefix.substr(pos, hit - pos).find_first_of("01*")
+                != std::string_view::npos)
             possible_result = true;
         if (prefix[hit] == '[') {
             if (hit > first_gap || possible_result)
@@ -1010,7 +1112,8 @@ pgn_split_game_fast(std::string_view sv)
                     pos = end + 1;
                     break;
                 }
-                pos = end + 2; // skip the escaped byte, not the next special byte
+                pos = end
+                    + 2;  // skip the escaped byte, not the next special byte
             }
         } else {
             return std::nullopt;
@@ -1026,17 +1129,17 @@ pgn_split_game_fast(std::string_view sv)
     return std::pair {sv.substr(0, slice_end), sv.substr(boundary + 2)};
 }
 
-static std::pair<std::string_view, std::string_view>
-pgn_split_game(std::string_view sv)
+static std::pair<std::string_view, std::string_view> pgn_split_game(
+    std::string_view sv)
 {
     if (auto const fast = pgn_split_game_fast(sv))
         return *fast;
 
     auto const size = sv.size();
-    auto result_at = [&](std::size_t pos) {
-        auto const follows_token = [&](std::size_t len) {
-            return pos + len < size && is_token_special(sv[pos + len]);
-        };
+    auto result_at = [&](std::size_t pos)
+    {
+        auto const follows_token = [&](std::size_t len)
+        { return pos + len < size && is_token_special(sv[pos + len]); };
         if (sv[pos] == '*' && follows_token(1))
             return true;
         if (sv[pos] == '1') {
@@ -1112,7 +1215,7 @@ pgn_split_game(std::string_view sv)
                 }
                 if (next < size && sv[next] == '[')
                     return {sv.substr(0, slice_end), sv.substr(next)};
-                pos = next; // Do not reinterpret escape lines from the gap.
+                pos = next;  // Do not reinterpret escape lines from the gap.
                 continue;
             }
             ++pos;
@@ -1169,30 +1272,30 @@ struct pgn::game_stream::impl
 
     std::string owned_buf;
     std::size_t buf_start = 0;
-    std::string read_chunk;                  // reused: no allocation per read
+    std::string read_chunk;  // reused: no allocation per read
     std::istream* input = nullptr;
     bool input_eof = false;
     parse_options options {};
 
     std::string_view src;
     std::string_view remaining;
-    source_location located_at {0, 1, 1};    // location of src[located_upto]
+    source_location located_at {0, 1, 1};  // location of src[located_upto]
     std::size_t located_upto = 0;
-    source_location buffer_location {0, 1, 1}; // location of pending()[0]
+    source_location buffer_location {0, 1, 1};  // location of pending()[0]
 
     // ── Framing scan ────────────────────────────────────────────────
     bool leading_gap = true;
     bool escape_line = false;
-    split_scan scan;             // record scan; resumes across reads
-    split_scan rescan;           // recovery rescan (raw mode)
-    split_result recovery_hit;   // fallback if normal framing cannot finish
+    split_scan scan;  // record scan; resumes across reads
+    split_scan rescan;  // recovery rescan (raw mode)
+    split_result recovery_hit;  // fallback if normal framing cannot finish
     bool recovering = false;
     source_location recovery_loc {};
 
     std::size_t current_offset {0};
     tl::expected<game, parse_error> current;
     bool done = false;
-    bool last_item = false;       // visible until the iterator advances
+    bool last_item = false;  // visible until the iterator advances
 
     [[nodiscard]] std::string_view pending() const
     {
@@ -1304,8 +1407,8 @@ struct pgn::game_stream::impl
     void begin_recovery(std::string_view p, source_location record_start)
     {
         recovering = true;
-        rescan.pos = scan.unclosed() ? scan.unclosed_from
-                                     : options.max_game_bytes;
+        rescan.pos =
+            scan.unclosed() ? scan.unclosed_from : options.max_game_bytes;
         auto loc = record_start;
         auto const limit = options.max_game_bytes;
         std::size_t last_newline = 0;
@@ -1342,7 +1445,8 @@ struct pgn::game_stream::impl
         if (leading_gap && !skip_leading_gap()) {
             if (input_failed()) {
                 current_offset = record_location().byte_offset;
-                current = tl::unexpected(parse_error {parse_error::io_error, record_location()});
+                current = tl::unexpected(
+                    parse_error {parse_error::io_error, record_location()});
                 last_item = true;
             } else {
                 done = true;
@@ -1357,7 +1461,8 @@ struct pgn::game_stream::impl
             if (!recovering && p.size() > options.max_game_bytes) {
                 // Save the framing state at a fixed offset, not at whichever
                 // byte the last read happened to end on.
-                auto const prefix = window.substr(0, options.max_game_bytes + 1);
+                auto const prefix =
+                    window.substr(0, options.max_game_bytes + 1);
                 auto const r = pgn_split_scan(prefix, scan, false);
                 if (!r.found)
                     begin_recovery(prefix, record_location());
@@ -1386,7 +1491,8 @@ struct pgn::game_stream::impl
             if (!budget_exhausted && read_more())
                 continue;
             if (recovery_hit.found && !input_failed()
-                && (budget_exhausted || scan.in_brace || scan.in_quote)) {
+                && (budget_exhausted || scan.in_brace || scan.in_quote))
+            {
                 auto const start = record_location();
                 yield_oversized(start);
                 current_offset = start.byte_offset;
@@ -1407,10 +1513,11 @@ struct pgn::game_stream::impl
             // tag pair. The preceding slice is parsed normally and reports
             // its syntax error.
             if (!recovering && scan.in_brace && scan.brace_hit_found
-                && !input_failed()) {
+                && !input_failed())
+            {
                 auto const start = record_location();
-                current = parse_one_game(p.substr(0, scan.brace_hit_slice_end),
-                                         options, start);
+                current = parse_one_game(
+                    p.substr(0, scan.brace_hit_slice_end), options, start);
                 current_offset = start.byte_offset;
                 consume(scan.brace_hit_boundary);
                 reset_record_scan();
@@ -1420,9 +1527,11 @@ struct pgn::game_stream::impl
             auto const start = record_location();
             current_offset = start.byte_offset;
             if (input_failed()) {
-                current = tl::unexpected(parse_error {parse_error::io_error, start});
+                current =
+                    tl::unexpected(parse_error {parse_error::io_error, start});
             } else {
-                auto const slice_end = scan.in_gap ? scan.gap_slice_end : p.size();
+                auto const slice_end =
+                    scan.in_gap ? scan.gap_slice_end : p.size();
                 if (slice_end == 0) {
                     done = true;
                     return;
@@ -1447,13 +1556,15 @@ pgn::game_stream::game_stream(std::filesystem::path const& path)
 {
     std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) {
-        impl_->current = tl::unexpected(parse_error {parse_error::file_not_found});
+        impl_->current =
+            tl::unexpected(parse_error {parse_error::file_not_found});
         impl_->last_item = true;
         return;
     }
     auto pos = f.tellg();
     if (pos < 0) {
-        impl_->current = tl::unexpected(parse_error {parse_error::file_not_found});
+        impl_->current =
+            tl::unexpected(parse_error {parse_error::file_not_found});
         impl_->last_item = true;
         return;
     }
@@ -1461,7 +1572,8 @@ pgn::game_stream::game_stream(std::filesystem::path const& path)
     impl_->owned_buf.resize(size);
     f.seekg(0);
     if (!f.read(impl_->owned_buf.data(), static_cast<std::streamsize>(size))) {
-        impl_->current = tl::unexpected(parse_error {parse_error::file_not_found});
+        impl_->current =
+            tl::unexpected(parse_error {parse_error::file_not_found});
         impl_->last_item = true;
         return;
     }
@@ -1485,12 +1597,11 @@ pgn::game_stream::game_stream(std::istream& input, parse_options options)
     impl_->options = options;
     if (options.input_buffer_bytes == 0U || options.max_game_bytes == 0U
         || options.max_recovery_bytes == 0U
-        || options.input_buffer_bytes
-               > static_cast<std::size_t>(
-                   std::numeric_limits<std::streamsize>::max())
-        || options.max_game_bytes
-               > std::numeric_limits<std::size_t>::max()
-                     - options.max_recovery_bytes) {
+        || options.input_buffer_bytes > static_cast<std::size_t>(
+               std::numeric_limits<std::streamsize>::max())
+        || options.max_game_bytes > std::numeric_limits<std::size_t>::max()
+                - options.max_recovery_bytes)
+    {
         impl_->current = tl::unexpected(parse_error {parse_error::input_limit});
         impl_->last_item = true;
         return;
@@ -1541,7 +1652,8 @@ std::size_t pgn::game_stream::iterator::byte_offset() const noexcept
     return impl_ ? impl_->current_offset : 0;
 }
 
-// ── Import scanner (hand-rolled, zero-allocation for string data) ─────────────
+// ── Import scanner (hand-rolled, zero-allocation for string data)
+// ─────────────
 //
 // Parses a single game slice into a pgn::import_game.  All string_view fields
 // point into the slice (which itself points into the owning buffer).
@@ -1552,7 +1664,8 @@ std::size_t pgn::game_stream::iterator::byte_offset() const noexcept
 // Tag values are returned as raw bytes between the outer quotes; backslash
 // escape sequences (e.g. \") are NOT unescaped.
 
-namespace {
+namespace
+{
 
 using Cptr = const char*;
 
@@ -1562,7 +1675,8 @@ static void iscan_skip_ws(Cptr& p, Cptr end)
         while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
             ++p;
         if (p < end && (*p == '%' || *p == ';')) {
-            while (p < end && *p != '\n') ++p;
+            while (p < end && *p != '\n')
+                ++p;
             continue;
         }
         break;
@@ -1572,8 +1686,10 @@ static void iscan_skip_ws(Cptr& p, Cptr end)
 static void iscan_skip_comment(Cptr& p, Cptr end)
 {
     ++p;  // consume '{'
-    while (p < end && *p != '}') ++p;
-    if (p < end) ++p;  // consume '}'
+    while (p < end && *p != '}')
+        ++p;
+    if (p < end)
+        ++p;  // consume '}'
 }
 
 // Skip a variation with arbitrary nesting, ignoring delimiters inside comments.
@@ -1582,14 +1698,31 @@ static void iscan_skip_variation(Cptr& p, Cptr end)
     int depth = 0;
     while (p < end) {
         char c = *p++;
-        if      (c == '(') { ++depth; }
-        else if (c == ')') { if (--depth == 0) return; }
-        else if (c == '{') { while (p < end && *p != '}') ++p; if (p < end) ++p; }
-        else if (c == ';') { while (p < end && *p != '\n') ++p; }
-        else if (c == '"') {
+        if (c == '(') {
+            ++depth;
+        } else if (c == ')') {
+            if (--depth == 0)
+                return;
+        } else if (c == '{') {
+            while (p < end && *p != '}')
+                ++p;
+            if (p < end)
+                ++p;
+        } else if (c == ';') {
+            while (p < end && *p != '\n')
+                ++p;
+        } else if (c == '"') {
             while (p < end) {
-                if (*p == '\\') { if (p + 1 < end) { p += 2; } else { p = end; } continue; }
-                if (*p++ == '"') break;
+                if (*p == '\\') {
+                    if (p + 1 < end) {
+                        p += 2;
+                    } else {
+                        p = end;
+                    }
+                    continue;
+                }
+                if (*p++ == '"')
+                    break;
             }
         }
     }
@@ -1598,58 +1731,82 @@ static void iscan_skip_variation(Cptr& p, Cptr end)
 static void iscan_skip_nag(Cptr& p, Cptr end)
 {
     ++p;  // consume '$'
-    while (p < end && *p >= '0' && *p <= '9') ++p;
+    while (p < end && *p >= '0' && *p <= '9')
+        ++p;
 }
 
 static void iscan_skip_annotations(Cptr& p, Cptr end)
 {
     for (;;) {
         iscan_skip_ws(p, end);
-        if (p >= end) break;
-        if (*p == '{') { iscan_skip_comment(p, end); continue; }
-        if (*p == '$') { iscan_skip_nag(p, end);     continue; }
-        if (*p == '(') { iscan_skip_variation(p, end); continue; }
+        if (p >= end)
+            break;
+        if (*p == '{') {
+            iscan_skip_comment(p, end);
+            continue;
+        }
+        if (*p == '$') {
+            iscan_skip_nag(p, end);
+            continue;
+        }
+        if (*p == '(') {
+            iscan_skip_variation(p, end);
+            continue;
+        }
         break;
     }
 }
 
 // Parse [Key "RawValue"].  Precondition: *p == '['.
 // Returns false on malformed input (p left in indeterminate state on failure).
-static bool iscan_parse_tag(Cptr& p, Cptr end,
-                             std::string_view& key, std::string_view& value)
+static bool iscan_parse_tag(Cptr& p,
+                            Cptr end,
+                            std::string_view& key,
+                            std::string_view& value)
 {
     ++p;  // consume '['
     iscan_skip_ws(p, end);
 
     // Key: [A-Za-z_][A-Za-z0-9_]*
-    auto is_key_head = [](char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+    auto is_key_head = [](char c)
+    { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'; };
+    auto is_key_tail = [](char c)
+    {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+            || (c >= '0' && c <= '9') || c == '_';
     };
-    auto is_key_tail = [](char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-               (c >= '0' && c <= '9') || c == '_';
-    };
-    if (p >= end || !is_key_head(*p)) return false;
+    if (p >= end || !is_key_head(*p))
+        return false;
     Cptr ks = p;
-    while (p < end && is_key_tail(*p)) ++p;
+    while (p < end && is_key_tail(*p))
+        ++p;
     key = {ks, static_cast<std::size_t>(p - ks)};
 
     iscan_skip_ws(p, end);
-    if (p >= end || *p != '"') return false;
+    if (p >= end || *p != '"')
+        return false;
     ++p;  // consume opening '"'
 
     Cptr vs = p;
     while (p < end) {
-        if (*p == '\\') { if (p + 1 >= end) return false; p += 2; continue; }
-        if (*p == '"') break;
+        if (*p == '\\') {
+            if (p + 1 >= end)
+                return false;
+            p += 2;
+            continue;
+        }
+        if (*p == '"')
+            break;
         ++p;
     }
-    if (p >= end) return false;
+    if (p >= end)
+        return false;
     value = {vs, static_cast<std::size_t>(p - vs)};
     ++p;  // consume closing '"'
 
     iscan_skip_ws(p, end);
-    if (p >= end || *p != ']') return false;
+    if (p >= end || *p != ']')
+        return false;
     ++p;  // consume ']'
     return true;
 }
@@ -1658,12 +1815,17 @@ static bool iscan_parse_tag(Cptr& p, Cptr end,
 // Restores p if the digits are not followed by '.'.
 static int iscan_maybe_movenum(Cptr& p, Cptr end)
 {
-    if (p >= end || *p < '0' || *p > '9') return 0;
+    if (p >= end || *p < '0' || *p > '9')
+        return 0;
     Cptr save = p;
     int n = 0;
-    while (p < end && *p >= '0' && *p <= '9') { n = n * 10 + (*p - '0'); ++p; }
+    while (p < end && *p >= '0' && *p <= '9') {
+        n = n * 10 + (*p - '0');
+        ++p;
+    }
     if (p < end && *p == '.') {
-        while (p < end && *p == '.') ++p;
+        while (p < end && *p == '.')
+            ++p;
         return n;
     }
     p = save;
@@ -1675,21 +1837,23 @@ static std::string_view iscan_parse_san(Cptr& p, Cptr end)
 {
     // Null move "--"
     if (static_cast<std::size_t>(end - p) >= 2 && p[0] == '-' && p[1] == '-') {
-        std::string_view sv{p, 2};
+        std::string_view sv {p, 2};
         p += 2;
         return sv;
     }
-    auto is_alpha = [](char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+    auto is_alpha = [](char c)
+    { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
+    auto is_san_cont = [](char c)
+    {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+            || (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '#'
+            || c == '=' || c == '!' || c == '?';
     };
-    auto is_san_cont = [](char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-               (c >= '0' && c <= '9') ||
-               c == '-' || c == '+' || c == '#' || c == '=' || c == '!' || c == '?';
-    };
-    if (p >= end || !is_alpha(*p)) return {};
+    if (p >= end || !is_alpha(*p))
+        return {};
     Cptr s = p++;
-    while (p < end && is_san_cont(*p)) ++p;
+    while (p < end && is_san_cont(*p))
+        ++p;
     return {s, static_cast<std::size_t>(p - s)};
 }
 
@@ -1698,19 +1862,33 @@ static std::string_view iscan_parse_san(Cptr& p, Cptr end)
 static std::optional<pgn::result> iscan_try_result(Cptr& p, Cptr end)
 {
     auto rem = static_cast<std::size_t>(end - p);
-    if (rem == 0) return std::nullopt;
-    if (*p == '*') { ++p; return pgn::result::unknown; }
-    if (rem >= 3 && p[0] == '1' && p[1] == '-' && p[2] == '0') { p += 3; return pgn::result::white; }
-    if (rem >= 3 && p[0] == '0' && p[1] == '-' && p[2] == '1') { p += 3; return pgn::result::black; }
-    if (rem >= 7 && p[0] == '1' && p[1] == '/' &&
-        std::string_view{p, 7} == "1/2-1/2") { p += 7; return pgn::result::draw; }
+    if (rem == 0)
+        return std::nullopt;
+    if (*p == '*') {
+        ++p;
+        return pgn::result::unknown;
+    }
+    if (rem >= 3 && p[0] == '1' && p[1] == '-' && p[2] == '0') {
+        p += 3;
+        return pgn::result::white;
+    }
+    if (rem >= 3 && p[0] == '0' && p[1] == '-' && p[2] == '1') {
+        p += 3;
+        return pgn::result::black;
+    }
+    if (rem >= 7 && p[0] == '1' && p[1] == '/'
+        && std::string_view {p, 7} == "1/2-1/2")
+    {
+        p += 7;
+        return pgn::result::draw;
+    }
     return std::nullopt;
 }
 
 static auto iscan_parse_one(std::string_view slice)
     -> tl::expected<pgn::import_game, pgn::parse_error>
 {
-    Cptr p   = slice.data();
+    Cptr p = slice.data();
     Cptr end = p + slice.size();
 
     pgn::import_game game;
@@ -1720,18 +1898,21 @@ static auto iscan_parse_one(std::string_view slice)
     while (p < end && *p == '[') {
         std::string_view key, value;
         if (!iscan_parse_tag(p, end, key, value))
-            return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error});
+            return tl::unexpected(
+                pgn::parse_error {pgn::parse_error::syntax_error});
         game.tags.push_back({key, value});
         iscan_skip_ws(p, end);
     }
     if (game.tags.empty())
-        return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error});
+        return tl::unexpected(
+            pgn::parse_error {pgn::parse_error::syntax_error});
 
     // ── Move section ─────────────────────────────────────────────────────
     for (;;) {
         iscan_skip_ws(p, end);
         if (p >= end)
-            return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error});
+            return tl::unexpected(
+                pgn::parse_error {pgn::parse_error::syntax_error});
 
         if (auto r = iscan_try_result(p, end)) {
             game.result = *r;
@@ -1743,31 +1924,35 @@ static auto iscan_parse_one(std::string_view slice)
 
         auto san = iscan_parse_san(p, end);
         if (san.empty())
-            return tl::unexpected(pgn::parse_error {pgn::parse_error::syntax_error});
+            return tl::unexpected(
+                pgn::parse_error {pgn::parse_error::syntax_error});
 
         game.moves.push_back({num, san});
         iscan_skip_annotations(p, end);
     }
 }
 
-} // anonymous namespace
+}  // anonymous namespace
 
-// ── import_stream ─────────────────────────────────────────────────────────────
+// ── import_stream
+// ─────────────────────────────────────────────────────────────
 
-struct pgn::import_stream::impl {
-    std::string      owned_buf;
+struct pgn::import_stream::impl
+{
+    std::string owned_buf;
     std::string_view src;
     std::string_view remaining;
-    std::istream*    input = nullptr;
-    std::string      chunk;  // reused refill scratch buffer, sized to buffer_size
-    std::size_t      buffer_offset = 0;
-    std::size_t      consumed_prefix = 0;
-    std::size_t      buffer_size = 0;
-    std::size_t      current_offset{0};
+    std::istream* input = nullptr;
+    std::string chunk;  // reused refill scratch buffer, sized to buffer_size
+    std::size_t buffer_offset = 0;
+    std::size_t consumed_prefix = 0;
+    std::size_t buffer_size = 0;
+    std::size_t current_offset {0};
     tl::expected<import_game, parse_error> current;
     bool done = false;
 
-    void advance() {
+    void advance()
+    {
         if (input != nullptr) {
             advance_input();
             return;
@@ -1775,7 +1960,10 @@ struct pgn::import_stream::impl {
         auto pos = remaining.find_first_not_of(" \t\r\n");
         while (pos != std::string_view::npos && remaining[pos] == '%') {
             auto eol = remaining.find('\n', pos);
-            if (eol == std::string_view::npos) { done = true; return; }
+            if (eol == std::string_view::npos) {
+                done = true;
+                return;
+            }
             remaining = remaining.substr(eol + 1);
             pos = remaining.find_first_not_of(" \t\r\n");
         }
@@ -1783,19 +1971,21 @@ struct pgn::import_stream::impl {
             done = true;
             return;
         }
-        remaining      = remaining.substr(pos);
-        current_offset = static_cast<std::size_t>(remaining.data() - src.data());
+        remaining = remaining.substr(pos);
+        current_offset =
+            static_cast<std::size_t>(remaining.data() - src.data());
 
         auto [slice, rest] = pgn_split_game(remaining);
         remaining = rest;
-        current   = iscan_parse_one(slice);
+        current = iscan_parse_one(slice);
     }
 
     // Incremental path for the istream overload: owned_buf holds only the
     // unconsumed tail, bounding memory. consumed_prefix defers erasing the
     // previous game's bytes to the next call, so current's views stay valid
     // until the caller advances again.
-    void advance_input() {
+    void advance_input()
+    {
         if (consumed_prefix > 0U) {
             owned_buf.erase(0, consumed_prefix);
             buffer_offset += consumed_prefix;
@@ -1820,21 +2010,25 @@ struct pgn::import_stream::impl {
 
             auto const [slice, rest] = pgn_split_game(owned_buf);
             if (!rest.empty()) {
-                auto const rest_offset = static_cast<std::size_t>(rest.data() - owned_buf.data());
+                auto const rest_offset =
+                    static_cast<std::size_t>(rest.data() - owned_buf.data());
                 consumed_prefix = rest_offset;
-                current         = iscan_parse_one(slice);
+                current = iscan_parse_one(slice);
                 return;
             }
 
-            input->read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+            input->read(chunk.data(),
+                        static_cast<std::streamsize>(chunk.size()));
             auto const read_count = input->gcount();
             if (read_count > 0) {
-                owned_buf.append(chunk.data(), static_cast<std::size_t>(read_count));
+                owned_buf.append(chunk.data(),
+                                 static_cast<std::size_t>(read_count));
                 continue;
             }
             if (input->bad()) {
-                current = tl::unexpected(parse_error {parse_error::file_not_found});
-                input   = nullptr;
+                current =
+                    tl::unexpected(parse_error {parse_error::file_not_found});
+                input = nullptr;
                 return;
             }
             // EOF: no more '[Event' boundary will ever follow. Nothing left
@@ -1844,7 +2038,7 @@ struct pgn::import_stream::impl {
                 done = true;
                 return;
             }
-            current         = iscan_parse_one(owned_buf);
+            current = iscan_parse_one(owned_buf);
             consumed_prefix = owned_buf.size();
             return;
         }
@@ -1856,22 +2050,25 @@ pgn::import_stream::import_stream(std::filesystem::path const& path)
 {
     std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) {
-        impl_->current = tl::unexpected(parse_error {parse_error::file_not_found});
+        impl_->current =
+            tl::unexpected(parse_error {parse_error::file_not_found});
         return;
     }
     auto pos = f.tellg();
     if (pos < 0) {
-        impl_->current = tl::unexpected(parse_error {parse_error::file_not_found});
+        impl_->current =
+            tl::unexpected(parse_error {parse_error::file_not_found});
         return;
     }
     auto size = static_cast<std::size_t>(pos);
     impl_->owned_buf.resize(size);
     f.seekg(0);
     if (!f.read(impl_->owned_buf.data(), static_cast<std::streamsize>(size))) {
-        impl_->current = tl::unexpected(parse_error {parse_error::file_not_found});
+        impl_->current =
+            tl::unexpected(parse_error {parse_error::file_not_found});
         return;
     }
-    impl_->src       = impl_->owned_buf;
+    impl_->src = impl_->owned_buf;
     impl_->remaining = impl_->owned_buf;
     impl_->advance();
 }
@@ -1879,7 +2076,7 @@ pgn::import_stream::import_stream(std::filesystem::path const& path)
 pgn::import_stream::import_stream(std::string_view input)
     : impl_(std::make_unique<impl>())
 {
-    impl_->src       = input;
+    impl_->src = input;
     impl_->remaining = input;
     impl_->advance();
 }
@@ -1888,22 +2085,24 @@ pgn::import_stream::import_stream(std::istream& input, std::size_t buffer_size)
     : impl_(std::make_unique<impl>())
 {
     if (buffer_size == 0U) {
-        impl_->current = tl::unexpected(parse_error {parse_error::syntax_error});
+        impl_->current =
+            tl::unexpected(parse_error {parse_error::syntax_error});
         return;
     }
-    impl_->input       = &input;
+    impl_->input = &input;
     impl_->buffer_size = buffer_size;
     impl_->chunk.resize(buffer_size);
     impl_->advance();
 }
 
-pgn::import_stream::~import_stream()                                    = default;
-pgn::import_stream::import_stream(import_stream&&) noexcept             = default;
-pgn::import_stream& pgn::import_stream::operator=(import_stream&&) noexcept = default;
+pgn::import_stream::~import_stream() = default;
+pgn::import_stream::import_stream(import_stream&&) noexcept = default;
+pgn::import_stream& pgn::import_stream::operator=(import_stream&&) noexcept =
+    default;
 
 pgn::import_stream::iterator pgn::import_stream::begin()
 {
-    return iterator{impl_.get()};
+    return iterator {impl_.get()};
 }
 
 pgn::import_stream::iterator::reference
@@ -1924,7 +2123,8 @@ pgn::import_stream::iterator& pgn::import_stream::iterator::operator++()
     return *this;
 }
 
-bool pgn::import_stream::iterator::operator==(std::default_sentinel_t) const noexcept
+bool pgn::import_stream::iterator::operator==(
+    std::default_sentinel_t) const noexcept
 {
     return impl_ == nullptr || impl_->done;
 }
