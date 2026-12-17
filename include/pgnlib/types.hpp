@@ -19,9 +19,7 @@ struct source_location {
     std::size_t column = 1;
 };
 
-// Kept constructible from the historic enum-like constants so existing callers
-// can still compare errors with pgn::parse_error::syntax_error.  New parsers
-// additionally report the exact source position that caused the failure.
+// Comparing with a code ignores the source location.
 struct parse_error {
     enum code : u8 {
         file_not_found,
@@ -74,8 +72,7 @@ struct tag {
 
 enum class annotation_kind : u8 { comment, nag, variation };
 
-// Annotations are retained in source order.  variation_index refers to the
-// corresponding entry in move_node::variations.
+// Stored in source order; variation_index indexes move_node::variations.
 struct annotation {
     annotation_kind kind;
     std::string comment;
@@ -89,7 +86,6 @@ struct comment {
     source_location location {};
 };
 
-// Forward-declared so variation and move_node can reference each other.
 struct move_node;
 
 struct variation {
