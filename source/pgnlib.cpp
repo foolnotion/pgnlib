@@ -957,10 +957,8 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
 
 }  // namespace
 
-// import_stream always has the complete input window available before it asks
-// for a boundary.  Keep its one-shot scanner separate from the resumable
-// splitter above: the latter carries recovery state needed only while reads are
-// incomplete, and its per-byte state updates dominated short-game imports.
+// import_stream rescans the buffered window after each refill. The one-shot
+// scanner keeps no state between calls and only accepts confirmed boundaries.
 //
 // This recognizes the normal framing grammar only.  In particular, it does
 // not apply the EOF-only unterminated-brace recovery heuristic; that belongs to

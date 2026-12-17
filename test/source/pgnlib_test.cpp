@@ -976,6 +976,80 @@ TEST_CASE("import_stream does not reparse escape lines after an abandoned gap", 
     }
 }
 
+TEST_CASE("import_stream preserves games at the framing probe cutoff", "[import]")
+{
+    for (std::size_t offset : {4093U, 4094U, 4095U, 4096U, 4097U}) {
+        for (bool quoted : {false, true}) {
+            CAPTURE(offset, quoted);
+            std::string source = "[Event \"G1\"]\n[Remark \"";
+            if (quoted) {
+                source.append(offset - source.size(), 'x');
+                source += "\n\n[fake]\"]\n\n1. e4 1-0";
+            } else {
+                constexpr std::string_view tail = "\"]\n\n1. e4 1-0";
+                source.append(offset - source.size() - tail.size(), 'x');
+                source += tail;
+            }
+            source += "\n\n";
+            auto const next = source.size();
+            source += "[Event \"G2\"]\n\n1. d4 *\n";
+
+            auto check = [next](pgn::import_stream& stream) {
+                auto it = stream.begin();
+                REQUIRE(it != stream.end());
+                REQUIRE(it->has_value());
+                REQUIRE(it->value().moves.size() == 1);
+                CHECK(it->value().moves.front().san == "e4");
+                ++it;
+                REQUIRE(it != stream.end());
+                REQUIRE(it->has_value());
+                CHECK(it.byte_offset() == next);
+                REQUIRE(it->value().moves.size() == 1);
+                CHECK(it->value().moves.front().san == "d4");
+                ++it;
+                CHECK(it == stream.end());
+            };
+            pgn::import_stream view {std::string_view {source}};
+            check(view);
+            std::istringstream input {source};
+            pgn::import_stream chunked {input, 7U};
+            check(chunked);
+        }
+    }
+}
+
+TEST_CASE("import_stream ignores consecutive CRLF gap escapes", "[import]")
+{
+    for (std::string_view suffix : {"", "\r\n[Event \"G2\"]\r\n\r\n1. d4 *\r\n",
+                                   "\r\njunk\r\n\r\n[Event \"G2\"]\r\n\r\n1. d4 *\r\n"}) {
+        CAPTURE(suffix);
+        std::string source = "[Event \"G1\"]\r\n\r\n1. e4 1-0\r\n\r\n"
+                             " % {\r\n\t% [fake";
+        source += suffix;
+        auto check = [&](pgn::import_stream& stream) {
+            auto it = stream.begin();
+            REQUIRE(it != stream.end());
+            REQUIRE(it->has_value());
+            CHECK(it->value().result == pgn::result::white);
+            ++it;
+            if (!suffix.empty()) {
+                REQUIRE(it != stream.end());
+                REQUIRE(it->has_value());
+                CHECK(it.byte_offset() == source.find("[Event \"G2\"]"));
+                REQUIRE(it->value().moves.size() == 1);
+                CHECK(it->value().moves.front().san == "d4");
+                ++it;
+            }
+            CHECK(it == stream.end());
+        };
+        pgn::import_stream view {std::string_view {source}};
+        check(view);
+        std::istringstream input {source};
+        pgn::import_stream chunked {input, 3U};
+        check(chunked);
+    }
+}
+
 TEST_CASE("import_stream frames bounded LF probes and non-LF endings", "[import]")
 {
     // The first separator is beyond the private fast-path probe.  Every form
