@@ -2,5 +2,7 @@
 builtin = clear,rare,en-GB_to_en-US,names,informal,code
 check-filenames =
 check-hidden =
-skip = */.git,*/build,*/prefix
+skip = */.git,*/build,*/prefix,./test/pgn/zukertort_steinitz_1886.pgn
+# nanobench API and the grammar's whitespace rule.
+ignore-words-list = warmup,ws
 quiet-level = 2

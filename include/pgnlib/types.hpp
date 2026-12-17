@@ -6,22 +6,32 @@
 #include <string>
 #include <vector>
 
-namespace pgn {
+namespace pgn
+{
 
 using u8 = std::uint8_t;
 
-enum class result : u8 { white, black, draw, unknown };
+enum class result : u8
+{
+    white,
+    black,
+    draw,
+    unknown
+};
 
-enum class parse_error : u8 {
+enum class parse_error : u8
+{
     file_not_found,
     syntax_error,
 };
 
-struct nag {
+struct nag
+{
     int value;
 };
 
-struct tag {
+struct tag
+{
     std::string key;
     std::string value;
 };
@@ -29,24 +39,27 @@ struct tag {
 // Forward-declared so variation and move_node can reference each other.
 struct move_node;
 
-struct variation {
+struct variation
+{
     std::vector<move_node> moves;
 };
 
-struct move_node {
-    int number;                        // 0 when no explicit move number present
-    std::string san;                   // e.g. "e4", "Nf3", "O-O", "--"
+struct move_node
+{
+    int number;  // 0 when no explicit move number present
+    std::string san;  // e.g. "e4", "Nf3", "O-O", "--"
     std::optional<std::string> comment;
     std::vector<nag> nags;
     std::vector<variation> variations;
 };
 
-struct game {
+struct game
+{
     std::vector<tag> tags;
     std::vector<move_node> moves;
     result result;
 };
 
-} // namespace pgn
+}  // namespace pgn
 
-#endif // PGNLIB_TYPES_HPP
+#endif  // PGNLIB_TYPES_HPP

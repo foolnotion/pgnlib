@@ -14,9 +14,11 @@
 #include "pgnlib/pgnlib_export.hpp"
 #include "pgnlib/types.hpp"
 
-namespace pgn {
+namespace pgn
+{
 
-// ── Eager parsers ─────────────────────────────────────────────────────────────
+// ── Eager parsers
+// ─────────────────────────────────────────────────────────────
 //
 // The two-argument overloads append human-readable lexy diagnostics to
 // `diagnostics` on failure (and are silent on success).  The single-argument
@@ -25,16 +27,19 @@ namespace pgn {
 PGNLIB_EXPORT auto parse_file(std::filesystem::path const& path)
     -> tl::expected<std::vector<game>, parse_error>;
 
-PGNLIB_EXPORT auto parse_file(std::filesystem::path const& path, std::string& diagnostics)
+PGNLIB_EXPORT auto parse_file(std::filesystem::path const& path,
+                              std::string& diagnostics)
     -> tl::expected<std::vector<game>, parse_error>;
 
 PGNLIB_EXPORT auto parse_string(std::string_view input)
     -> tl::expected<std::vector<game>, parse_error>;
 
-PGNLIB_EXPORT auto parse_string(std::string_view input, std::string& diagnostics)
+PGNLIB_EXPORT auto parse_string(std::string_view input,
+                                std::string& diagnostics)
     -> tl::expected<std::vector<game>, parse_error>;
 
-// ── Streaming parser ──────────────────────────────────────────────────────────
+// ── Streaming parser
+// ──────────────────────────────────────────────────────────
 //
 // game_stream is an input range that yields one tl::expected<game,parse_error>
 // at a time.  The file overload reads the whole file into an internal buffer
@@ -47,10 +52,11 @@ PGNLIB_EXPORT auto parse_string(std::string_view input, std::string& diagnostics
 //       if (eg) process(*eg);
 //   }
 
-class PGNLIB_EXPORT game_stream {
-    struct impl; // forward-declared before iterator so iterator can hold impl*
+class PGNLIB_EXPORT game_stream
+{
+    struct impl;  // forward-declared before iterator so iterator can hold impl*
 
-public:
+  public:
     explicit game_stream(std::filesystem::path const& path);
     explicit game_stream(std::string_view input);
 
@@ -58,42 +64,46 @@ public:
     game_stream(game_stream&&) noexcept;
     game_stream& operator=(game_stream&&) noexcept;
 
-    game_stream(game_stream const&)            = delete;
+    game_stream(game_stream const&) = delete;
     game_stream& operator=(game_stream const&) = delete;
 
-    struct PGNLIB_EXPORT iterator {
-        using value_type        = tl::expected<game, parse_error>;
-        using difference_type   = std::ptrdiff_t;
+    struct PGNLIB_EXPORT iterator
+    {
+        using value_type = tl::expected<game, parse_error>;
+        using difference_type = std::ptrdiff_t;
         using iterator_category = std::input_iterator_tag;
-        using pointer           = value_type*;
-        using reference         = value_type&;
+        using pointer = value_type*;
+        using reference = value_type&;
 
         iterator() = default;
 
-        reference   operator*()  noexcept;
-        pointer     operator->() noexcept;
-        iterator&   operator++();
-        void        operator++(int) { ++(*this); }
-        bool        operator==(std::default_sentinel_t) const noexcept;
+        reference operator*() noexcept;
+        pointer operator->() noexcept;
+        iterator& operator++();
+        void operator++(int) { ++(*this); }
+        bool operator==(std::default_sentinel_t) const noexcept;
 
         // Byte offset of the current game's opening '[' in the source buffer.
         // Useful for logging parse errors with file positions and for
         // recording resume-points in long imports.
         std::size_t byte_offset() const noexcept;
 
-    private:
+      private:
         friend class game_stream;
-        impl* impl_ = nullptr;      // non-owning; game_stream owns the impl
-        explicit iterator(impl* p) noexcept : impl_(p) {}
+        impl* impl_ = nullptr;  // non-owning; game_stream owns the impl
+        explicit iterator(impl* p) noexcept
+            : impl_(p)
+        {
+        }
     };
 
     iterator begin();
     std::default_sentinel_t end() const noexcept { return {}; }
 
-private:
+  private:
     std::unique_ptr<impl> impl_;
 };
 
-} // namespace pgn
+}  // namespace pgn
 
-#endif // PGNLIB_PGNLIB_HPP
+#endif  // PGNLIB_PGNLIB_HPP
