@@ -957,17 +957,207 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
 
 }  // namespace
 
-// One-shot wrapper used by import_stream (same contract as before: returns
-// { game_slice, rest_starting_at_next_record } and { sv, {} } when the
-// buffer holds no complete boundary).
+// import_stream always has the complete input window available before it asks
+// for a boundary.  Keep its one-shot scanner separate from the resumable
+// splitter above: the latter carries recovery state needed only while reads are
+// incomplete, and its per-byte state updates dominated short-game imports.
+//
+// This recognizes the normal framing grammar only.  In particular, it does
+// not apply the EOF-only unterminated-brace recovery heuristic; that belongs to
+// game_stream, whose error/recovery limits require it.
+static std::optional<std::pair<std::string_view, std::string_view>>
+pgn_split_game_fast(std::string_view sv)
+{
+    // Most imported databases use a plain LF blank line between games. Probe
+    // only this fixed-size prefix: an absent LF delimiter must not make each
+    // istream refill search the complete unconsumed archive (notably CRLF
+    // archives). Anything outside the prefix, or any ambiguity within it,
+    // falls through to the one-shot scanner on the original view.
+    constexpr std::size_t probe_bytes = 4096;
+    auto const probe = sv.substr(0, sv.size() < probe_bytes ? sv.size() : probe_bytes);
+    auto const boundary = probe.find("\n\n[");
+    if (boundary == std::string_view::npos)
+        return std::nullopt;
+
+    // Inspect no farther than the candidate. A carriage return may introduce
+    // a CRLF or mixed-ending boundary which this LF-only proof cannot order.
+    // Braces, line comments, variations, and percent escapes likewise need
+    // the scanner's state before this hit can be trusted.
+    auto const prefix = probe.substr(0, boundary);
+    if (prefix.find('\r') != std::string_view::npos)
+        return std::nullopt;
+    auto const first_gap = prefix.find("\n\n");
+    auto const last_bracket = prefix.rfind('[');
+    bool possible_result = false;
+    for (std::size_t pos = 0; pos < prefix.size();) {
+        auto const hit = prefix.find_first_of("\"\\\\{;(%[", pos);
+        if (hit == std::string_view::npos)
+            break;
+        // An earlier '[' can start a game after a gap or a result token,
+        // including on the same line. Ignore result-like bytes inside quotes.
+        if (last_bracket != std::string_view::npos && pos < last_bracket
+            && prefix.substr(pos, hit - pos).find_first_of("01*") != std::string_view::npos)
+            possible_result = true;
+        if (prefix[hit] == '[') {
+            if (hit > first_gap || possible_result)
+                return std::nullopt;
+            pos = hit + 1;
+        } else if (prefix[hit] == '"') {
+            pos = hit + 1;
+            for (;;) {
+                auto const end = prefix.find_first_of("\"\\\\", pos);
+                if (end == std::string_view::npos)
+                    return std::nullopt;
+                if (prefix[end] == '"') {
+                    pos = end + 1;
+                    break;
+                }
+                pos = end + 2; // skip the escaped byte, not the next special byte
+            }
+        } else {
+            return std::nullopt;
+        }
+    }
+    // End the slice at the first blank line in the trailing whitespace run,
+    // not at the final delimiter. The probe includes that delimiter, so the
+    // search always succeeds, even if the earlier blank line overlaps it.
+    auto run_start = prefix.size();
+    while (run_start > 0 && is_frame_space(prefix[run_start - 1]))
+        --run_start;
+    auto const slice_end = probe.find("\n\n", run_start) + 2;
+    return std::pair {sv.substr(0, slice_end), sv.substr(boundary + 2)};
+}
+
 static std::pair<std::string_view, std::string_view>
 pgn_split_game(std::string_view sv)
 {
-    split_scan st;
-    auto const r = pgn_split_scan(sv, st, false);
-    if (!r.found)
-        return {sv, {}};
-    return {sv.substr(0, r.slice_end), sv.substr(r.boundary)};
+    if (auto const fast = pgn_split_game_fast(sv))
+        return *fast;
+
+    auto const size = sv.size();
+    auto result_at = [&](std::size_t pos) {
+        auto const follows_token = [&](std::size_t len) {
+            return pos + len < size && is_token_special(sv[pos + len]);
+        };
+        if (sv[pos] == '*' && follows_token(1))
+            return true;
+        if (sv[pos] == '1') {
+            if (pos + 3 <= size && sv.substr(pos, 3) == "1-0"
+                && follows_token(3))
+                return true;
+            if (pos + 7 <= size && sv.substr(pos, 7) == "1/2-1/2"
+                && follows_token(7))
+                return true;
+        }
+        return sv[pos] == '0' && pos + 3 <= size && sv.substr(pos, 3) == "0-1"
+            && follows_token(3);
+    };
+
+    bool in_brace = false;
+    bool in_quote = false;
+    bool quote_escape = false;
+    bool in_line_skip = false;
+    bool in_token = false;
+    bool seen_result = false;
+    std::size_t variation_depth = 0;
+
+    for (std::size_t pos = 0; pos < size;) {
+        auto const c = sv[pos];
+        if (in_line_skip) {
+            if (c != '\n') {
+                ++pos;
+                continue;
+            }
+            in_line_skip = false;
+        }
+        if (in_brace) {
+            if (c == '}')
+                in_brace = false;
+            ++pos;
+            continue;
+        }
+        if (in_quote) {
+            if (quote_escape)
+                quote_escape = false;
+            else if (c == '\\')
+                quote_escape = true;
+            else if (c == '"')
+                in_quote = false;
+            ++pos;
+            continue;
+        }
+        if (in_token) {
+            if (!is_token_special(c)) {
+                ++pos;
+                continue;
+            }
+            in_token = false;
+        }
+        if (seen_result && variation_depth == 0 && c == '[')
+            return {sv.substr(0, pos), sv.substr(pos)};
+        if (c == '\n') {
+            auto next = pos + 1;
+            if (next < size && sv[next] == '\r')
+                ++next;
+            if (next < size && sv[next] == '\n') {
+                auto const slice_end = next + 1;
+                ++next;
+                for (;;) {
+                    while (next < size && is_frame_space(sv[next]))
+                        ++next;
+                    if (next == size || sv[next] != '%')
+                        break;
+                    while (next < size && sv[next] != '\n')
+                        ++next;
+                    if (next < size)
+                        ++next;
+                }
+                if (next < size && sv[next] == '[')
+                    return {sv.substr(0, slice_end), sv.substr(next)};
+                pos = next; // Do not reinterpret escape lines from the gap.
+                continue;
+            }
+            ++pos;
+            continue;
+        }
+        if (is_frame_space(c)) {
+            ++pos;
+            continue;
+        }
+        if (c == '{') {
+            in_brace = true;
+            ++pos;
+            continue;
+        }
+        if (c == '"') {
+            in_quote = true;
+            ++pos;
+            continue;
+        }
+        if (c == ';' || (c == '%' && (pos == 0 || sv[pos - 1] == '\n'))) {
+            in_line_skip = true;
+            ++pos;
+            continue;
+        }
+        if (is_token_special(c)) {
+            if (c == '(')
+                ++variation_depth;
+            else if (c == ')' && variation_depth != 0)
+                --variation_depth;
+            ++pos;
+            continue;
+        }
+        if (result_at(pos)) {
+            if (variation_depth == 0)
+                seen_result = true;
+            while (pos < size && !is_token_special(sv[pos]))
+                ++pos;
+            continue;
+        }
+        in_token = true;
+        ++pos;
+    }
+    return {sv, {}};
 }
 
 // ── game_stream

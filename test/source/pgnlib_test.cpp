@@ -936,6 +936,100 @@ stream mid-comment} e5 2. Nf3 (2. Nc3 Nc6 (2... d6 3. d4) 3. Bb5) Nc6 3. Bb5 1-0
     CHECK(count == 2);
 }
 
+TEST_CASE("import_stream does not reparse escape lines after an abandoned gap", "[import]")
+{
+    for (std::string_view payload : {"[not a tag", "{", "\""}) {
+        for (std::string_view after_escape : {"", "\n", "\nmore\n\n"}) {
+            CAPTURE(payload, after_escape);
+            std::string source = "[Event \"G1\"]\n\n1. e4 1-0\n\n % ";
+            source += payload;
+            source += after_escape;
+            auto const next_offset = source.size();
+            if (!after_escape.empty())
+                source += "[Event \"G2\"]\n\n1. d4 *\n";
+
+            auto check = [&](pgn::import_stream& stream) {
+                auto it = stream.begin();
+                REQUIRE(it != stream.end());
+                REQUIRE(it->has_value());
+                REQUIRE_FALSE(it->value().tags.empty());
+                CHECK(it->value().tags.front().value == "G1");
+                CHECK(it.byte_offset() == 0);
+                ++it;
+                if (!after_escape.empty()) {
+                    REQUIRE(it != stream.end());
+                    REQUIRE(it->has_value());
+                    REQUIRE_FALSE(it->value().tags.empty());
+                    CHECK(it->value().tags.front().value == "G2");
+                    CHECK(it.byte_offset() == next_offset);
+                    ++it;
+                }
+                CHECK(it == stream.end());
+            };
+
+            pgn::import_stream view {std::string_view {source}};
+            check(view);
+            std::istringstream input {source};
+            pgn::import_stream chunked {input, 3U};
+            check(chunked);
+        }
+    }
+}
+
+TEST_CASE("import_stream frames bounded LF probes and non-LF endings", "[import]")
+{
+    // The first separator is beyond the private fast-path probe.  Every form
+    // must therefore take the full scanner without losing the later records.
+    std::string lf = "[Event \"G1\"]\n[Result \"1-0\"]\n\n1. e4 {";
+    lf.append(5000, 'x');
+    lf += "} 1-0\n\n[Event \"G2\"]\n[Result \"0-1\"]\n\n1. d4 0-1\n\n"
+          "[Event \"G3\"]\n[Result \"*\"]\n\n1. c4 *\n";
+
+    auto endings = [](std::string_view input, int form) {
+        std::string output;
+        output.reserve(input.size() * 2U);
+        std::size_t line = 0;
+        for (char c : input) {
+            if (c != '\n') {
+                output += c;
+            } else if (form == 1 || (form == 2 && (++line % 2U) == 0U)) {
+                output += "\r\n";
+            } else {
+                output += '\n';
+            }
+        }
+        return output;
+    };
+    auto check = [](pgn::import_stream& stream, std::string_view source,
+                    bool borrows_source) {
+        auto it = stream.begin();
+        for (std::string_view event : {"G1", "G2", "G3"}) {
+            REQUIRE(it != stream.end());
+            REQUIRE(it->has_value());
+            REQUIRE_FALSE(it->value().tags.empty());
+            // import_stream promises these views until this increment.
+            auto const& tag = it->value().tags.front();
+            CHECK(tag.value == event);
+            if (borrows_source) {
+                CHECK(tag.value.data() >= source.data());
+                CHECK(tag.value.data() < source.data() + source.size());
+            }
+            ++it;
+        }
+        CHECK(it == stream.end());
+    };
+
+    for (int form : {0, 1, 2}) { // LF, all-CRLF, and alternating mixed endings
+        auto source = endings(lf, form);
+        pgn::import_stream from_view {std::string_view {source}};
+        check(from_view, source, true);
+
+        std::istringstream input {source};
+        pgn::import_stream from_input {input, 7U};
+        check(from_input, source, false);
+    }
+}
+
 TEST_CASE("import_stream - istream overload byte_offset tracks stream position across refills", "[import]")
 {
     std::istringstream input{std::string{two_games_pgn}};
@@ -1541,6 +1635,115 @@ TEST_CASE("game_stream splits adjacent games after result without blank line",
     REQUIRE(chunked_items.size() == 2);
     check_same_sig(chunked_items[0], items[0]);
     check_same_sig(chunked_items[1], items[1]);
+}
+
+TEST_CASE("import_stream splits games across whitespace-rich gaps and earlier abandoned gaps",
+          "[import]")
+{
+    // Blank lines that must not end the first record: one inside the last
+    // quoted tag value, the tag/movetext separator, and a mid-movetext gap
+    // the record abandons.  The inter-game gaps are whitespace-rich
+    // ("\n\n \t\n\n") or do not end at their delimiter ("\n\n\n"), so the
+    // next tag still has to be found through the gap.  Every game must come
+    // out whole and start exactly at its '[' offset, in both the view and
+    // the tiny-istream modes.
+    constexpr std::string_view source =
+        "[Event \"G1\"]\n"
+        "[Result \"1-0\"]\n"
+        "[Remark \"spans\n"
+        "\n"
+        "blank lines\"]\n"
+        "\n"
+        "1. e4\n"
+        "\n"
+        "e5 1-0\n"
+        "\n \t\n\n"
+        "[Event \"G2\"]\n"
+        "[Result \"0-1\"]\n"
+        "\n"
+        "1. d4 0-1\n"
+        "\n\n"
+        "[Event \"G3\"]\n"
+        "[Result \"*\"]\n"
+        "\n"
+        "1. c4 *\n";
+    auto const off2 = source.find("[Event \"G2\"]");
+    auto const off3 = source.find("[Event \"G3\"]");
+
+    auto check = [off2, off3](pgn::import_stream& stream) {
+        auto it = stream.begin();
+
+        REQUIRE(it != stream.end());
+        REQUIRE(it->has_value());
+        auto const& first = it->value();
+        REQUIRE(first.tags.size() == 3);
+        CHECK(first.tags[0].value == "G1");
+        // Raw quote bytes survive: the blank line inside the value did not
+        // end the record or move its content.
+        CHECK(first.tags[2].value == "spans\n\nblank lines");
+        REQUIRE(first.moves.size() == 2);
+        CHECK(first.moves[0].number == 1);
+        CHECK(first.moves[0].san == "e4");
+        CHECK(first.moves[1].number == 0);
+        CHECK(first.moves[1].san == "e5");
+        CHECK(first.result == pgn::result::white);
+        CHECK(it.byte_offset() == 0);
+        ++it;
+
+        REQUIRE(it != stream.end());
+        REQUIRE(it->has_value());
+        CHECK(it->value().tags.front().value == "G2");
+        REQUIRE(it->value().moves.size() == 1);
+        CHECK(it->value().moves[0].san == "d4");
+        CHECK(it->value().result == pgn::result::black);
+        CHECK(it.byte_offset() == off2);
+        ++it;
+
+        REQUIRE(it != stream.end());
+        REQUIRE(it->has_value());
+        CHECK(it->value().tags.front().value == "G3");
+        REQUIRE(it->value().moves.size() == 1);
+        CHECK(it->value().moves[0].san == "c4");
+        CHECK(it->value().result == pgn::result::unknown);
+        CHECK(it.byte_offset() == off3);
+        ++it;
+        CHECK(it == stream.end());
+    };
+
+    pgn::import_stream from_view {source};
+    check(from_view);
+
+    std::istringstream input {std::string {source}};
+    pgn::import_stream from_input {input, 7U};
+    check(from_input);
+}
+
+TEST_CASE("import_stream splits adjacent games after a top-level result", "[import]")
+{
+    auto check = [](pgn::import_stream& stream) {
+        auto it = stream.begin();
+        for (std::string_view event : {"G1", "G2", "G3"}) {
+            REQUIRE(it != stream.end());
+            REQUIRE(it->has_value());
+            REQUIRE_FALSE(it->value().tags.empty());
+            CHECK(it->value().tags.front().value == event);
+            ++it;
+        }
+        CHECK(it == stream.end());
+    };
+
+    for (std::string_view gap : {"\n", " ", "\n\n  "}) {
+        CAPTURE(gap);
+        std::string source = "[Event \"G1\"]\n[Result \"1-0\"]\n\n1. e4 1-0";
+        source += gap;
+        source += "[Event \"G2\"]\n[Result \"0-1\"]\n\n1. d4 0-1\n\n"
+                  "[Event \"G3\"]\n\n1. c4 *\n";
+        pgn::import_stream from_view {std::string_view {source}};
+        check(from_view);
+        std::istringstream input {source};
+        pgn::import_stream from_input {input, 7U};
+        check(from_input);
+    }
 }
 
 TEST_CASE("game_stream framing ignores brackets inside quoted tags and comments",
