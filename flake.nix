@@ -40,6 +40,7 @@
             nativeBuildInputs = with pkgs; [
               cmake
               clang-tools
+              codespell
               cppcheck
               include-what-you-use
               cmake-language-server
