@@ -10,9 +10,11 @@ SAN validation is the consumer's responsibility.
 
 - **Lexy grammar** — tags, SAN tokens, NAGs (`$0`–`$255`), result tokens
 - **Recursive variations** — tested to depth ≥ 10
-- **Comments** — `{text}` blocks, before and after NAGs
+- **Comments** — `{text}` blocks and `;` rest-of-line comments; the streaming
+  profile also keeps game-level leading/trailing comments and annotation order
 - **Null moves** — `--`
-- **`%` line comments** — Lichess `%clk` annotations skipped automatically
+- **`%` escape lines** — Lichess `%clk` annotations; recognized at column one
+  in the streaming profile, per the PGN standard
 - **UTF-8** — full code-point support in tag values (player names, sites)
 - **Streaming** — `game_stream` lazily yields one game at a time
 - **Error recovery** — malformed games are skipped with `parse_error`; stream continues
@@ -32,6 +34,75 @@ for (auto& eg : pgn::game_stream{"games.pgn"}) {
     else    log_error(eg.error());
 }
 ```
+
+## Parser profiles
+
+Two parsing profiles share the same `pgn::game` data model:
+
+- **Eager** — `parse_file` / `parse_string`: the lexy grammar, for batch use.
+- **Full fidelity** — `game_stream`: a hand-rolled incremental parser that
+  keeps everything the eager grammar collapses.
+
+The full-fidelity profile stores annotations in source order (`{comment}`,
+`$nag` and `(variation)` interleaved freely), keeps game-level leading and
+trailing comments, parses `;` rest-of-line comments with the same placement as
+`{...}` comments, and preserves SAN tokens and `--` null moves verbatim —
+including move numbers glued to the SAN (`1.d4`, `23...Qd6`).
+
+Both profiles reject the same malformed input with `syntax_error`:
+
+- junk movetext tokens — `...`, `<junk>`, `>>`, `e4.`, `0-0`, `??`, …
+- tag keys that are not identifiers, and tag escapes other than `\"` and `\\`
+- NAGs outside `$0`–`$255`
+
+Intentional profile differences — use `game_stream` when fidelity matters:
+
+| | Eager | Full fidelity (`game_stream`) |
+|---|---|---|
+| `;` line comments | rejected | parsed, placed like `{...}` comments |
+| annotation order | one comment slot before and after each NAG list, concatenated | source order preserved per move |
+| game-level comments | none | leading and trailing comments kept |
+| `%` escape lines | skipped after any whitespace | recognized at column one only, per the PGN standard |
+
+## Upgrading to 0.2
+
+0.2.0 is an intentional ABI break: the public structs (`game`, `tag`,
+`move_node`, …) and `parse_error` changed layout. Rebuild all downstream code
+against 0.2; do not mix 0.1 binaries or headers with a 0.2 library. The shared
+library `SOVERSION` is now `1`, and the CMake package version check uses
+`SameMinorVersion`, so an installed 0.2 package does not satisfy
+`find_package(pgnlib 0.1)`. CMake target names are unchanged.
+
+`parse_error` is now a struct, not a plain enum. Switch on `error.value`:
+
+```cpp
+switch (error.value) {
+case pgn::parse_error::syntax_error: /* ... */ break;
+default: break;
+}
+```
+
+`error == pgn::parse_error::syntax_error` comparisons still compile.
+`game_stream` also validates UTF-8 in tag values and comments, rejecting
+malformed sequences with a positioned `syntax_error`.
+
+## Streaming recovery
+
+`game_stream` normally frames records only at top-level boundaries, so a closed
+brace comment always retains tag-like text and blank lines. If EOF arrives with
+an unclosed brace comment, it additionally may restart after a blank line only
+when the following bytes contain one complete syntactically valid tag pair:
+an identifier key, a quoted UTF-8 value using only `\"` and `\\` escapes, and
+its closing `]`. Invalid candidates are skipped in favor of a later valid pair;
+an `Event` tag or roster is not required. This PGN-specific first-right-brace
+rule preserves the priority of a later `}`: if one closes the comment, normal
+framing wins instead.
+
+The fallback is necessarily ambiguous. A malformed comment can contain text
+that looks like a valid next game's tag pair, and an actual next game with an
+incomplete first tag pair cannot be recognized. It is EOF-only and bounded by
+the normal stream limits; oversized-record recovery and `import_stream` use
+their existing framing behavior.
 
 ## Building
 

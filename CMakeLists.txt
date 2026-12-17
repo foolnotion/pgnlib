@@ -4,7 +4,7 @@ include(cmake/prelude.cmake)
 
 project(
     pgnlib
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "PGN parser library built on foonathan/lexy"
     HOMEPAGE_URL "https://sr.ht/~bogdanb/pgnlib/"
     LANGUAGES CXX
@@ -38,7 +38,9 @@ set_target_properties(
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN YES
     VERSION "${PROJECT_VERSION}"
-    SOVERSION "${PROJECT_VERSION_MAJOR}"
+    # ABI break at 0.2.0 (public struct and parse_error layouts changed).
+    # Set explicitly: the major version stays 0 during early development.
+    SOVERSION 1
     EXPORT_NAME pgnlib
     OUTPUT_NAME pgnlib
 )

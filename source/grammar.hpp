@@ -89,7 +89,10 @@ struct tag_pair
             + dsl::p<tag_value_str> + dsl::lit_c<']'>;
     static constexpr auto value = lexy::callback<pgn::tag>(
         [](std::string key, std::string val)
-        { return pgn::tag {std::move(key), std::move(val)}; });
+        {
+            pgn::tag tag {std::move(key), std::move(val)};
+            return tag;
+        });
 };
 
 // One or more tag pairs (PGN requires at least the 7 mandatory tags)
@@ -193,7 +196,11 @@ struct variation_rule
         dsl::lit_c<'('> >> dsl::recurse<move_sequence> + dsl::lit_c<')'>;
     static constexpr auto value = lexy::callback<pgn::variation>(
         [](std::vector<pgn::move_node> moves)
-        { return pgn::variation {std::move(moves)}; });
+        {
+            pgn::variation variation;
+            variation.moves = std::move(moves);
+            return variation;
+        });
 };
 
 // Zero or more variations
@@ -273,7 +280,13 @@ struct game_rule
         [](std::vector<pgn::tag> tags,
            std::vector<pgn::move_node> moves,
            pgn::result res)
-        { return pgn::game {std::move(tags), std::move(moves), res}; });
+        {
+            pgn::game game;
+            game.tags = std::move(tags);
+            game.moves = std::move(moves);
+            game.result = res;
+            return game;
+        });
 };
 
 // ─── Single game with EOF (used by game_stream's per-slice parser)
