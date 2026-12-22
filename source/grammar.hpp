@@ -23,9 +23,13 @@ namespace dsl = lexy::dsl;
 // Skipped automatically between tokens in every non-token production:
 //   • ASCII space / tab / newline
 //   • % line comments  (common in Lichess exports: %clk 0:01:23)
+//   • ; rest-of-line comments (PGN standard, section 5)
+//
+// Both line comments may end at EOF without a trailing newline.
 
 static constexpr auto whitespace = dsl::ascii::space
-    | dsl::lit_c<'%'> >> dsl::until(dsl::newline);
+    | dsl::lit_c<'%'> >> dsl::until(dsl::newline).or_eof()
+    | dsl::lit_c<';'> >> dsl::until(dsl::newline).or_eof();
 
 // ─── Result token (shared between lookahead and parsing)
 // ──────────────────────

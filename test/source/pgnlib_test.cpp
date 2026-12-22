@@ -2720,6 +2720,117 @@ TEST_CASE("game_stream rejects malformed UTF-8 with a positioned syntax error",
     }
 }
 
+TEST_CASE("semicolon comments before termination marker and followed by another game", "[parser][import]")
+{
+    constexpr std::string_view k_pgn = R"pgn([Event "Semi1"]
+[Site "A;B"]
+[Result "1-0"]
+
+; standalone comment with { and } before moves
+1. e4 ; mid-movetext comment with " and {
+e5 (1... c5 ; comment with ) inside variation
+2. Nf3) ; pre-result comment with {
+1-0
+
+[Event "Semi2"]
+[Result "0-1"]
+
+1. d4 { ; semicolon inside brace must not hide close } d5 ; before result
+0-1 ; trailing comment with {
+
+[Event "Semi3"]
+[Result "*"]
+
+; comment before result-only termination
+*
+
+[Event "Semi4"]
+[Result "1/2-1/2"]
+
+1. c4 c5 ; comment right before draw marker
+1/2-1/2 ; trailing without newline)pgn";
+
+    SECTION("import_stream string_view")
+    {
+        std::vector<pgn::result> results;
+        std::vector<std::size_t> move_counts;
+        std::vector<std::string> events;
+        std::string semi1_site;
+
+        for (auto& eg : pgn::import_stream {k_pgn}) {
+            REQUIRE(eg.has_value());
+            results.push_back(eg->result);
+            move_counts.push_back(eg->moves.size());
+            for (auto const& tag : eg->tags) {
+                if (tag.key == "Event") events.emplace_back(tag.value);
+                if (tag.key == "Site") semi1_site = std::string {tag.value};
+            }
+        }
+
+        REQUIRE(events == std::vector<std::string> {"Semi1", "Semi2", "Semi3", "Semi4"});
+        CHECK(semi1_site == "A;B");
+        CHECK(results == std::vector<pgn::result> {
+            pgn::result::white, pgn::result::black, pgn::result::unknown, pgn::result::draw});
+        CHECK(move_counts == std::vector<std::size_t> {2, 2, 0, 2});
+    }
+
+    SECTION("import_stream istream with small refill buffer")
+    {
+        std::istringstream input {std::string {k_pgn}};
+        std::vector<pgn::result> results;
+        std::vector<std::string> events;
+
+        for (auto& eg : pgn::import_stream {input, 16U}) {
+            REQUIRE(eg.has_value());
+            results.push_back(eg->result);
+            for (auto const& tag : eg->tags) {
+                if (tag.key == "Event") events.emplace_back(tag.value);
+            }
+        }
+
+        REQUIRE(events == std::vector<std::string> {"Semi1", "Semi2", "Semi3", "Semi4"});
+        CHECK(results == std::vector<pgn::result> {
+            pgn::result::white, pgn::result::black, pgn::result::unknown, pgn::result::draw});
+    }
+
+    SECTION("parse_string and game_stream")
+    {
+        auto parsed = pgn::parse_string(k_pgn);
+        REQUIRE(parsed.has_value());
+        REQUIRE(parsed->size() == 4);
+        CHECK((*parsed)[0].moves.size() == 2);
+        CHECK((*parsed)[0].result == pgn::result::white);
+        CHECK((*parsed)[1].moves.size() == 2);
+        REQUIRE((*parsed)[1].moves[0].comment.has_value());
+        CHECK((*parsed)[1].moves[0].comment->find("; semicolon inside brace") != std::string::npos);
+        CHECK((*parsed)[1].result == pgn::result::black);
+        CHECK((*parsed)[2].moves.empty());
+        CHECK((*parsed)[2].result == pgn::result::unknown);
+        CHECK((*parsed)[3].moves.size() == 2);
+        CHECK((*parsed)[3].result == pgn::result::draw);
+
+        std::vector<pgn::result> stream_results;
+        for (auto& eg : pgn::game_stream {k_pgn}) {
+            REQUIRE(eg.has_value());
+            stream_results.push_back(eg->result);
+        }
+        CHECK(stream_results == std::vector<pgn::result> {
+            pgn::result::white, pgn::result::black, pgn::result::unknown, pgn::result::draw});
+    }
+}
+
+TEST_CASE("parse_string accepts line comments that end at end of input", "[parser]")
+{
+    for (std::string_view const tail : {"; no newline", "%no newline"}) {
+        std::string const src =
+            std::string {"[Event \"x\"]\n[Result \"*\"]\n\n1. e4 *\n"} + std::string {tail};
+        auto parsed = pgn::parse_string(src);
+        REQUIRE(parsed.has_value());
+        REQUIRE(parsed->size() == 1);
+        CHECK(parsed->front().moves.size() == 1);
+    }
+}
+
 TEST_CASE("100K synthetic games parsed under 10 seconds", "[.][throughput]")
 {
     static constexpr int num_games = 100'000;
