@@ -545,6 +545,17 @@ struct fidelity_parser
                 return tl::unexpected(tag.error());
             game.tags.push_back(std::move(*tag));
             skip_space();
+            // A ';' comment inside the tag section gets the same placement
+            // as a '{...}' comment there — a leading comment — and must not
+            // end the tag loop while more tag pairs follow.  The eager
+            // grammar skips these as whitespace between tag_list items.
+            while (peek() == ';') {
+                auto comment = parse_line_comment();
+                if (!comment)
+                    return tl::unexpected(comment.error());
+                game.leading_comments.push_back(std::move(*comment));
+                skip_space();
+            }
         }
         if (game.tags.empty())
             return failure(pgn::parse_error::syntax_error);
@@ -1372,7 +1383,8 @@ struct pgn::game_stream::impl
         recovering = false;
     }
 
-    // Leading whitespace and escape lines need not be kept in the window.
+    // Leading whitespace, escape lines and ';' comments need not be kept
+    // in the window.
     bool skip_leading_gap()
     {
         for (;;) {
@@ -1382,7 +1394,7 @@ struct pgn::game_stream::impl
                 auto const c = p[n];
                 if (escape_line) {
                     escape_line = c != '\n';
-                } else if (c == '%') {
+                } else if (c == '%' || c == ';') {
                     escape_line = true;
                 } else if (!is_frame_space(c)) {
                     leading_gap = false;
@@ -1957,18 +1969,23 @@ struct pgn::import_stream::impl
             advance_input();
             return;
         }
+        // Whitespace, '%' escape lines and ';' comment lines may precede a
+        // record and belong to no game.  Framing then follows the splitter
+        // exactly as on the istream path below, so content the gap rules do
+        // not recognize surfaces as a per-game error item instead of
+        // silently discarding the rest of the archive.
         auto pos = remaining.find_first_not_of(" \t\r\n");
-        while (pos != std::string_view::npos && remaining[pos] == '%') {
+        while (pos != std::string_view::npos
+               && (remaining[pos] == '%' || remaining[pos] == ';')) {
             auto eol = remaining.find('\n', pos);
             if (eol == std::string_view::npos) {
-                done = true;
+                done = true;  // the comment runs to EOF: no record follows
                 return;
             }
-            remaining = remaining.substr(eol + 1);
-            pos = remaining.find_first_not_of(" \t\r\n");
+            pos = remaining.find_first_not_of(" \t\r\n", eol + 1);
         }
-        if (pos == std::string_view::npos || remaining[pos] != '[') {
-            done = true;
+        if (pos == std::string_view::npos) {
+            done = true;  // whitespace and comments only
             return;
         }
         remaining = remaining.substr(pos);
@@ -1976,6 +1993,18 @@ struct pgn::import_stream::impl
             static_cast<std::size_t>(remaining.data() - src.data());
 
         auto [slice, rest] = pgn_split_game(remaining);
+        if (rest.empty()) {
+            // No framing boundary ahead, so this is the last record — the
+            // same decision advance_input makes at EOF.  Bytes that never
+            // reach a record start hold no game.
+            if (remaining.front() != '[') {
+                done = true;
+                return;
+            }
+            current = iscan_parse_one(remaining);
+            remaining = {};
+            return;
+        }
         remaining = rest;
         current = iscan_parse_one(slice);
     }
@@ -1995,7 +2024,8 @@ struct pgn::import_stream::impl
 
         for (;;) {
             auto pos = owned_buf.find_first_not_of(" \t\r\n");
-            while (pos != std::string::npos && owned_buf[pos] == '%') {
+            while (pos != std::string::npos
+                   && (owned_buf[pos] == '%' || owned_buf[pos] == ';')) {
                 auto const eol = owned_buf.find('\n', pos);
                 if (eol == std::string::npos) {
                     break;
@@ -2006,6 +2036,9 @@ struct pgn::import_stream::impl
                 buffer_offset += pos;
                 owned_buf.erase(0, pos);
                 current_offset = buffer_offset;
+                // The first non-gap byte sits at the window start now; the
+                // EOF gate below must not read the pre-erase index.
+                pos = 0;
             }
 
             auto const [slice, rest] = pgn_split_game(owned_buf);

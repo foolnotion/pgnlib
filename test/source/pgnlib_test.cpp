@@ -2852,6 +2852,373 @@ TEST_CASE("parse_string accepts line comments that end at end of input",
     }
 }
 
+TEST_CASE("file-leading semicolon comments yield the same games everywhere",
+          "[parser][import][stream]")
+{
+    constexpr std::string_view k_pgn =
+        R"pgn(; banner at the very start of the file
+[Event "a"]
+[Result "1-0"]
+
+1. e4 1-0
+; banner between games with no blank line
+[Event "b"]
+[Result "0-1"]
+
+1. d4 0-1
+; trailing banner without newline)pgn";
+
+    auto const first = k_pgn.find("[Event \"a\"]");
+    auto const second = k_pgn.find("[Event \"b\"]");
+
+    SECTION("parse_string and parse_file")
+    {
+        auto parsed = pgn::parse_string(k_pgn);
+        REQUIRE(parsed.has_value());
+        REQUIRE(parsed->size() == 2);
+        CHECK((*parsed)[0].tags.at(0).value == "a");
+        CHECK((*parsed)[0].result == pgn::result::white);
+        CHECK((*parsed)[0].moves.size() == 1);
+        CHECK((*parsed)[1].tags.at(0).value == "b");
+        CHECK((*parsed)[1].result == pgn::result::black);
+
+        scratch_pgn_file file {k_pgn};
+        auto from_file = pgn::parse_file(file.path);
+        REQUIRE(from_file.has_value());
+        REQUIRE(from_file->size() == 2);
+        CHECK((*from_file)[0].result == pgn::result::white);
+        CHECK((*from_file)[1].tags.at(0).value == "b");
+    }
+
+    SECTION("import_stream from string_view and path")
+    {
+        auto const check = [&](pgn::import_stream& stream) {
+            auto it = stream.begin();
+            REQUIRE(it != stream.end());
+            REQUIRE(it->has_value());
+            CHECK((*it)->tags.at(0).value == "a");
+            CHECK((*it)->result == pgn::result::white);
+            CHECK(it.byte_offset() == first);
+            ++it;
+            REQUIRE(it != stream.end());
+            REQUIRE(it->has_value());
+            CHECK((*it)->tags.at(0).value == "b");
+            CHECK((*it)->result == pgn::result::black);
+            CHECK(it.byte_offset() == second);
+            ++it;
+            CHECK(it == stream.end());
+        };
+        pgn::import_stream from_view {k_pgn};
+        check(from_view);
+        scratch_pgn_file file {k_pgn};
+        pgn::import_stream from_file {file.path};
+        check(from_file);
+    }
+
+    SECTION("import_stream from istream with a small refill buffer")
+    {
+        std::istringstream input {std::string {k_pgn}};
+        pgn::import_stream stream {input, 16U};
+        auto it = stream.begin();
+        REQUIRE(it != stream.end());
+        REQUIRE(it->has_value());
+        CHECK((*it)->tags.at(0).value == "a");
+        ++it;
+        REQUIRE(it != stream.end());
+        REQUIRE(it->has_value());
+        CHECK((*it)->tags.at(0).value == "b");
+        CHECK((*it)->result == pgn::result::black);
+        ++it;
+        CHECK(it == stream.end());
+    }
+
+    SECTION("game_stream placement and chunk invariance")
+    {
+        pgn::game_stream from_view {k_pgn};
+        auto const want = collect(from_view);
+        REQUIRE(want.size() == 2);
+        REQUIRE(want[0].ok);
+        CHECK(want[0].event == "a");
+        CHECK(want[0].result == pgn::result::white);
+        CHECK(want[0].byte_offset == first);
+        REQUIRE(want[1].ok);
+        CHECK(want[1].event == "b");
+        CHECK(want[1].result == pgn::result::black);
+        CHECK(want[1].byte_offset == second);
+
+        // Banners inside a record stay attached as fidelity comments; the
+        // file-leading banner is gap content, like a leading '%' escape.
+        pgn::game_stream detail {k_pgn};
+        std::vector<pgn::game> games;
+        for (auto& item : detail) {
+            REQUIRE(item.has_value());
+            games.push_back(std::move(*item));
+        }
+        REQUIRE(games.size() == 2);
+        REQUIRE(games[0].trailing_comments.size() == 1);
+        CHECK(games[0].trailing_comments[0].text
+              == " banner between games with no blank line");
+        REQUIRE(games[1].trailing_comments.size() == 1);
+        CHECK(games[1].trailing_comments[0].text
+              == " trailing banner without newline");
+        CHECK(games[1].leading_comments.empty());
+
+        for (std::size_t chunk = 1; chunk <= k_pgn.size(); ++chunk) {
+            INFO("chunk " << chunk);
+            std::istringstream input {std::string {k_pgn}};
+            pgn::game_stream chunked {input, {.input_buffer_bytes = chunk}};
+            auto items = collect(chunked);
+            REQUIRE(items.size() == want.size());
+            for (std::size_t i = 0; i != items.size(); ++i)
+                check_same_sig(items[i], want[i]);
+        }
+    }
+
+    SECTION("CRLF line endings")
+    {
+        std::string const crlf =
+            "; banner\r\n"
+            "[Event \"a\"]\r\n[Result \"1-0\"]\r\n\r\n"
+            "1. e4 1-0\r\n"
+            "; between games\r\n"
+            "[Event \"b\"]\r\n[Result \"0-1\"]\r\n\r\n"
+            "1. d4 0-1\r\n"
+            "; trailing\r\n";
+        auto parsed = pgn::parse_string(crlf);
+        REQUIRE(parsed.has_value());
+        REQUIRE(parsed->size() == 2);
+
+        std::size_t count = 0;
+        for (auto& item : pgn::import_stream {std::string_view {crlf}}) {
+            REQUIRE(item.has_value());
+            ++count;
+        }
+        REQUIRE(count == 2);
+
+        std::istringstream input {crlf};
+        count = 0;
+        for (auto& item : pgn::import_stream {input, 13U}) {
+            REQUIRE(item.has_value());
+            ++count;
+        }
+        REQUIRE(count == 2);
+
+        count = 0;
+        for (auto& item : pgn::game_stream {std::string_view {crlf}}) {
+            REQUIRE(item.has_value());
+            ++count;
+        }
+        REQUIRE(count == 2);
+    }
+
+    SECTION("percent escape banner behaves the same")
+    {
+        constexpr std::string_view percent_pgn =
+            "% banner\n"
+            "[Event \"a\"]\n[Result \"1-0\"]\n\n1. e4 1-0\n"
+            "% between games\n"
+            "[Event \"b\"]\n[Result \"0-1\"]\n\n1. d4 0-1\n";
+        auto parsed = pgn::parse_string(percent_pgn);
+        REQUIRE(parsed.has_value());
+        REQUIRE(parsed->size() == 2);
+
+        std::size_t count = 0;
+        for (auto& item : pgn::import_stream {percent_pgn}) {
+            REQUIRE(item.has_value());
+            ++count;
+        }
+        REQUIRE(count == 2);
+
+        std::istringstream input {std::string {percent_pgn}};
+        count = 0;
+        for (auto& item : pgn::import_stream {input, 7U}) {
+            REQUIRE(item.has_value());
+            ++count;
+        }
+        REQUIRE(count == 2);
+
+        count = 0;
+        for (auto& item : pgn::game_stream {percent_pgn}) {
+            REQUIRE(item.has_value());
+            ++count;
+        }
+        REQUIRE(count == 2);
+    }
+}
+
+TEST_CASE("semicolon comments between tag pairs parse in every profile",
+          "[parser][import][stream]")
+{
+    constexpr std::string_view k_pgn = R"pgn([Event "b1"]
+; note between the tag pairs
+[Site "s"] ; note on a tag line
+[Result "*"]
+
+1. e4 *
+)pgn";
+
+    SECTION("parse_string")
+    {
+        auto parsed = pgn::parse_string(k_pgn);
+        REQUIRE(parsed.has_value());
+        REQUIRE(parsed->size() == 1);
+        auto const& game = parsed->front();
+        REQUIRE(game.tags.size() == 3);
+        CHECK(game.tags.at(0).value == "b1");
+        CHECK(game.tags.at(1).key == "Site");
+        CHECK(game.tags.at(1).value == "s");
+        CHECK(game.tags.at(2).key == "Result");
+        CHECK(game.result == pgn::result::unknown);
+        REQUIRE(game.moves.size() == 1);
+    }
+
+    SECTION("game_stream")
+    {
+        pgn::game_stream stream {k_pgn};
+        auto it = stream.begin();
+        REQUIRE(it != stream.end());
+        REQUIRE(it->has_value());
+        auto const& game = it->value();
+        REQUIRE(game.tags.size() == 3);
+        CHECK(game.tags.at(1).value == "s");
+        CHECK(game.result == pgn::result::unknown);
+        REQUIRE(game.moves.size() == 1);
+        // Same placement as a '{...}' comment in the tag section: kept as a
+        // leading comment, never ending the tag loop early.
+        REQUIRE(game.leading_comments.size() == 2);
+        CHECK(game.leading_comments[0].text == " note between the tag pairs");
+        CHECK(game.leading_comments[1].text == " note on a tag line");
+        ++it;
+        CHECK(it == stream.end());
+    }
+
+    SECTION("import_stream")
+    {
+        auto const check = [&](pgn::import_stream& stream) {
+            auto it = stream.begin();
+            REQUIRE(it != stream.end());
+            REQUIRE(it->has_value());
+            REQUIRE((*it)->tags.size() == 3);
+            CHECK((*it)->tags.at(0).value == "b1");
+            CHECK((*it)->tags.at(1).value == "s");
+            CHECK((*it)->result == pgn::result::unknown);
+            ++it;
+            CHECK(it == stream.end());
+        };
+        pgn::import_stream from_view {k_pgn};
+        check(from_view);
+        scratch_pgn_file file {k_pgn};
+        pgn::import_stream from_file {file.path};
+        check(from_file);
+        std::istringstream input {std::string {k_pgn}};
+        pgn::import_stream chunked {input, 16U};
+        check(chunked);
+    }
+}
+
+TEST_CASE("streams keep a lone game preceded by semicolon comments",
+          "[import][stream]")
+{
+    // A banner ahead of the only record reaches the EOF gate without any
+    // framing boundary; it used to end the archive before the game.
+    constexpr std::string_view source =
+        "; banner line\n"
+        "; second banner line\n"
+        "[Event \"only\"]\n"
+        "[Result \"*\"]\n\n"
+        "1. e4 *\n";
+
+    auto parsed = pgn::parse_string(source);
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->size() == 1);
+    CHECK(parsed->front().tags.at(0).value == "only");
+
+    auto const check = [&](auto& stream) {
+        std::size_t count = 0;
+        for (auto& item : stream) {
+            REQUIRE(item.has_value());
+            CHECK(item->tags.at(0).value == "only");
+            CHECK(item->result == pgn::result::unknown);
+            REQUIRE(item->moves.size() == 1);
+            ++count;
+        }
+        REQUIRE(count == 1);
+    };
+
+    pgn::import_stream imported {source};
+    check(imported);
+    scratch_pgn_file file {source};
+    pgn::import_stream from_file {file.path};
+    check(from_file);
+    pgn::game_stream fidelity {source};
+    check(fidelity);
+
+    // Every refill pattern must survive the leading gap.
+    for (std::size_t chunk = 1; chunk <= source.size(); ++chunk) {
+        INFO("import chunk " << chunk);
+        std::istringstream input {std::string {source}};
+        pgn::import_stream chunked {input, chunk};
+        check(chunked);
+    }
+    for (std::size_t chunk = 1; chunk <= source.size(); ++chunk) {
+        INFO("stream chunk " << chunk);
+        std::istringstream input {std::string {source}};
+        pgn::game_stream chunked {input, {.input_buffer_bytes = chunk}};
+        check(chunked);
+    }
+}
+
+TEST_CASE("import_stream surfaces leading junk instead of dropping the archive",
+          "[import]")
+{
+    constexpr std::string_view source =
+        "junk where the first game should start\n\n"
+        "[Event \"G1\"]\n[Result \"1-0\"]\n\n1. e4 1-0\n\n"
+        "[Event \"G2\"]\n[Result \"0-1\"]\n\n1. d4 0-1\n";
+
+    // Eager parsing is all-or-nothing: the whole input is rejected.
+    CHECK_FALSE(pgn::parse_string(source).has_value());
+
+    auto const check = [&](pgn::import_stream& stream) {
+        auto it = stream.begin();
+        REQUIRE(it != stream.end());
+        REQUIRE_FALSE(it->has_value());
+        CHECK(it->error() == pgn::parse_error::syntax_error);
+        ++it;
+        REQUIRE(it != stream.end());
+        REQUIRE(it->has_value());
+        CHECK((*it)->tags.at(0).value == "G1");
+        CHECK((*it)->result == pgn::result::white);
+        ++it;
+        REQUIRE(it != stream.end());
+        REQUIRE(it->has_value());
+        CHECK((*it)->tags.at(0).value == "G2");
+        CHECK((*it)->result == pgn::result::black);
+        ++it;
+        CHECK(it == stream.end());
+    };
+
+    pgn::import_stream from_view {source};
+    check(from_view);
+    scratch_pgn_file file {source};
+    pgn::import_stream from_file {file.path};
+    check(from_file);
+    std::istringstream input {std::string {source}};
+    pgn::import_stream chunked {input, 7U};
+    check(chunked);
+
+    // game_stream has always framed this way; the import overloads agree.
+    pgn::game_stream games {source};
+    auto items = collect(games);
+    REQUIRE(items.size() == 3);
+    REQUIRE_FALSE(items[0].ok);
+    CHECK(items[0].code == pgn::parse_error::syntax_error);
+    REQUIRE(items[1].ok);
+    CHECK(items[1].event == "G1");
+    REQUIRE(items[2].ok);
+    CHECK(items[2].event == "G2");
+}
+
 TEST_CASE("100K synthetic games parsed under 10 seconds", "[.][throughput]")
 {
     static constexpr int num_games = 100'000;

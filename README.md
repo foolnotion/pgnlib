@@ -59,7 +59,7 @@ Intentional profile differences — use `game_stream` when fidelity matters:
 
 | | Eager | Full fidelity (`game_stream`) |
 |---|---|---|
-| `;` line comments | rejected | parsed, placed like `{...}` comments |
+| `;` line comments | skipped as whitespace | parsed, placed like `{...}` comments |
 | annotation order | one comment slot before and after each NAG list, concatenated | source order preserved per move |
 | game-level comments | none | leading and trailing comments kept |
 | `%` escape lines | skipped after any whitespace | recognized at column one only, per the PGN standard |
