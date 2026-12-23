@@ -245,21 +245,21 @@ struct fidelity_parser
                 pgn::parse_error {pgn::parse_error::syntax_error, location()});
         return pgn::comment {std::move(value), where};
     }
-    // ; rest-of-line comment: runs to the next newline (not consumed).  A
-    // trailing \r is dropped so CRLF files do not leak into comment text.
+    // ; rest-of-line comment: ends at the next line terminator (LF, CRLF,
+    // or bare CR — none consumed), so a bare-CR file does not lose the
+    // line after a note.  The terminator left behind is whitespace to the
+    // caller, and CRLF text no longer leaks a \r into the value.
     auto parse_line_comment() -> tl::expected<pgn::comment, pgn::parse_error>
     {
         auto where = location();
         take();
         std::string value;
-        while (!at_end() && peek() != '\n') {
+        while (!at_end() && peek() != '\n' && peek() != '\r') {
             if (auto err = take_text_char(value,
                                           options.max_comment_bytes,
                                           pgn::parse_error::comment_limit))
                 return tl::unexpected(*err);
         }
-        if (!value.empty() && value.back() == '\r')
-            value.pop_back();
         return pgn::comment {std::move(value), where};
     }
     auto parse_token()
@@ -545,10 +545,13 @@ struct fidelity_parser
                 return tl::unexpected(tag.error());
             game.tags.push_back(std::move(*tag));
             skip_space();
-            // A ';' comment inside the tag section gets the same placement
-            // as a '{...}' comment there — a leading comment — and must not
-            // end the tag loop while more tag pairs follow.  The eager
-            // grammar skips these as whitespace between tag_list items.
+            // A ';' comment in the tag section becomes a leading comment
+            // and must not end the tag loop while more tag pairs follow.
+            // A '{...}' comment there is not accepted at all: it ends the
+            // tag loop and the following tag pair fails, on both parsers.
+            // The '{...}' placement parity exists only in the movetext
+            // region, where parse_sequence treats the two alike.  The eager
+            // grammar skips ';' as whitespace between tag_list items.
             while (peek() == ';') {
                 auto comment = parse_line_comment();
                 if (!comment)
@@ -689,6 +692,8 @@ struct split_scan
 {
     std::size_t pos = 0;  // next byte to examine (offset into sv)
     bool in_line_skip = false;  // inside a ';' note or '%' escape line
+    // ';' notes also end at bare CR; '%' escape lines end at LF only.
+    bool line_skip_semicolon = false;
     bool in_brace = false;  // inside { ... }
     bool in_quote = false;  // inside " ..."
     bool quote_escape = false;  // inside "..." right after a backslash
@@ -889,13 +894,16 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
         auto const pos = st.pos;
         auto const c = sv[pos];
 
-        // ';' notes and '%' escape lines end at the newline itself, which
-        // then falls through to the boundary checks below.
-        if (st.in_line_skip && c != '\n') {
+        // A ';' note ends at the newline itself or at a bare CR, either of
+        // which then falls through to the boundary checks below; a '%'
+        // escape line ends at LF only.
+        if (st.in_line_skip
+            && c != '\n' && !(st.line_skip_semicolon && c == '\r')) {
             ++st.pos;
             continue;
         }
         st.in_line_skip = false;
+        st.line_skip_semicolon = false;
 
         if (!raw && st.in_brace) {
             if (c == '}') {
@@ -961,6 +969,7 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
             }
             if (c == '%') {  // lenient: gap escape lines may be indented
                 st.in_line_skip = true;
+                st.line_skip_semicolon = false;
                 st.unclosed_from = pos;
                 ++st.pos;
                 continue;
@@ -1007,6 +1016,7 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
             // tokens — just the blank-line boundary handled above.
             if (c == '%' && (pos == 0 || sv[pos - 1] == '\n')) {
                 st.in_line_skip = true;
+                st.line_skip_semicolon = false;
                 st.unclosed_from = pos;
                 ++st.pos;
                 continue;
@@ -1033,12 +1043,14 @@ split_result pgn_split_scan(std::string_view sv, split_scan& st, bool raw)
         }
         if (c == ';') {
             st.in_line_skip = true;
+            st.line_skip_semicolon = true;
             st.unclosed_from = pos;
             ++st.pos;
             continue;
         }
         if (c == '%' && (pos == 0 || sv[pos - 1] == '\n')) {
             st.in_line_skip = true;  // column-one escape lines only
+            st.line_skip_semicolon = false;
             st.unclosed_from = pos;
             ++st.pos;
             continue;
@@ -1169,18 +1181,21 @@ static std::pair<std::string_view, std::string_view> pgn_split_game(
     bool in_quote = false;
     bool quote_escape = false;
     bool in_line_skip = false;
+    bool line_skip_semicolon = false;
     bool in_token = false;
     bool seen_result = false;
     std::size_t variation_depth = 0;
 
     for (std::size_t pos = 0; pos < size;) {
         auto const c = sv[pos];
+        // ';' notes end at CR or LF, '%' escape lines at LF only.
         if (in_line_skip) {
-            if (c != '\n') {
+            if (c != '\n' && !(line_skip_semicolon && c == '\r')) {
                 ++pos;
                 continue;
             }
             in_line_skip = false;
+            line_skip_semicolon = false;
         }
         if (in_brace) {
             if (c == '}')
@@ -1248,6 +1263,7 @@ static std::pair<std::string_view, std::string_view> pgn_split_game(
         }
         if (c == ';' || (c == '%' && (pos == 0 || sv[pos - 1] == '\n'))) {
             in_line_skip = true;
+            line_skip_semicolon = c == ';';
             ++pos;
             continue;
         }
@@ -1297,6 +1313,8 @@ struct pgn::game_stream::impl
     // ── Framing scan ────────────────────────────────────────────────
     bool leading_gap = true;
     bool escape_line = false;
+    // A ';' gap line also ends at bare CR; '%' escape lines end at LF only.
+    bool escape_semicolon = false;
     split_scan scan;  // record scan; resumes across reads
     split_scan rescan;  // recovery rescan (raw mode)
     split_result recovery_hit;  // fallback if normal framing cannot finish
@@ -1393,9 +1411,11 @@ struct pgn::game_stream::impl
             for (; n < p.size(); ++n) {
                 auto const c = p[n];
                 if (escape_line) {
-                    escape_line = c != '\n';
+                    escape_line =
+                        c != '\n' && !(escape_semicolon && c == '\r');
                 } else if (c == '%' || c == ';') {
                     escape_line = true;
+                    escape_semicolon = c == ';';
                 } else if (!is_frame_space(c)) {
                     leading_gap = false;
                     break;
@@ -1686,8 +1706,14 @@ static void iscan_skip_ws(Cptr& p, Cptr end)
     for (;;) {
         while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
             ++p;
-        if (p < end && (*p == '%' || *p == ';')) {
+        if (p < end && *p == '%') {
             while (p < end && *p != '\n')
+                ++p;
+            continue;
+        }
+        // ';' notes end at CR or LF, so bare-CR files keep the next line.
+        if (p < end && *p == ';') {
+            while (p < end && *p != '\n' && *p != '\r')
                 ++p;
             continue;
         }
@@ -1721,7 +1747,7 @@ static void iscan_skip_variation(Cptr& p, Cptr end)
             if (p < end)
                 ++p;
         } else if (c == ';') {
-            while (p < end && *p != '\n')
+            while (p < end && *p != '\n' && *p != '\r')
                 ++p;
         } else if (c == '"') {
             while (p < end) {
@@ -1971,13 +1997,18 @@ struct pgn::import_stream::impl
         }
         // Whitespace, '%' escape lines and ';' comment lines may precede a
         // record and belong to no game.  Framing then follows the splitter
-        // exactly as on the istream path below, so content the gap rules do
-        // not recognize surfaces as a per-game error item instead of
-        // silently discarding the rest of the archive.
+        // exactly as on the istream path below: unrecognized leading
+        // content surfaces as a per-game error item once a framing
+        // boundary (blank line plus '[' or a result followed by '[')
+        // exists ahead.  Junk glued to a lone final record has no boundary
+        // ahead, so the stream still ends there without an item.
         auto pos = remaining.find_first_not_of(" \t\r\n");
         while (pos != std::string_view::npos
                && (remaining[pos] == '%' || remaining[pos] == ';')) {
-            auto eol = remaining.find('\n', pos);
+            // ';' lines end at CR or LF; '%' escape lines at LF only.
+            auto const eol = remaining[pos] == ';'
+                ? remaining.find_first_of("\r\n", pos)
+                : remaining.find('\n', pos);
             if (eol == std::string_view::npos) {
                 done = true;  // the comment runs to EOF: no record follows
                 return;
@@ -2026,7 +2057,10 @@ struct pgn::import_stream::impl
             auto pos = owned_buf.find_first_not_of(" \t\r\n");
             while (pos != std::string::npos
                    && (owned_buf[pos] == '%' || owned_buf[pos] == ';')) {
-                auto const eol = owned_buf.find('\n', pos);
+                // ';' lines end at CR or LF; '%' escape lines at LF only.
+                auto const eol = owned_buf[pos] == ';'
+                    ? owned_buf.find_first_of("\r\n", pos)
+                    : owned_buf.find('\n', pos);
                 if (eol == std::string::npos) {
                     break;
                 }
@@ -2066,7 +2100,7 @@ struct pgn::import_stream::impl
             }
             // EOF: no more '[Event' boundary will ever follow. Nothing left
             // resembling a game start (as opposed to trailing junk after the
-            // whitespace/%-comment skip above) means there's no final game.
+            // whitespace and gap-line skip above) means there's no final game.
             if (pos == std::string::npos || owned_buf[pos] != '[') {
                 done = true;
                 return;
