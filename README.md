@@ -14,7 +14,8 @@ SAN validation is the consumer's responsibility.
   profile also keeps game-level leading/trailing comments and annotation order
 - **Null moves** — `--`
 - **`%` escape lines** — Lichess `%clk` annotations; recognized at column one
-  in the streaming profile, per the PGN standard
+  in the streaming profile, per the PGN standard; like `;` comments they end
+  at the next line ending — LF, CRLF, or a bare CR — or at EOF
 - **UTF-8** — full code-point support in tag values (player names, sites)
 - **Streaming** — `game_stream` lazily yields one game at a time
 - **Error recovery** — malformed games are skipped with `parse_error`; stream continues
