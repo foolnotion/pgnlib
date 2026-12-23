@@ -14,7 +14,8 @@ SAN validation is the consumer's responsibility.
   profile also keeps game-level leading/trailing comments and annotation order
 - **Null moves** — `--`
 - **`%` escape lines** — Lichess `%clk` annotations; recognized at column one
-  in the streaming profile, per the PGN standard
+  in the streaming profile, per the PGN standard; like `;` comments they end
+  at the next line ending — LF, CRLF, or a bare CR — or at EOF
 - **UTF-8** — full code-point support in tag values (player names, sites)
 - **Streaming** — `game_stream` lazily yields one game at a time
 - **Error recovery** — malformed games are skipped with `parse_error`; stream continues
@@ -59,7 +60,7 @@ Intentional profile differences — use `game_stream` when fidelity matters:
 
 | | Eager | Full fidelity (`game_stream`) |
 |---|---|---|
-| `;` line comments | rejected | parsed, placed like `{...}` comments |
+| `;` line comments | skipped as whitespace | parsed, placed like `{...}` comments |
 | annotation order | one comment slot before and after each NAG list, concatenated | source order preserved per move |
 | game-level comments | none | leading and trailing comments kept |
 | `%` escape lines | skipped after any whitespace | recognized at column one only, per the PGN standard |

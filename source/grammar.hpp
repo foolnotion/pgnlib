@@ -25,11 +25,17 @@ namespace dsl = lexy::dsl;
 //   • % line comments  (common in Lichess exports: %clk 0:01:23)
 //   • ; rest-of-line comments (PGN standard, section 5)
 //
-// Both line comments may end at EOF without a trailing newline.
+// Both line comments end at any line ending — LF, CRLF, or a bare CR —
+// and may end at EOF without a trailing newline, matching the streaming
+// parsers.
+
+// Line ending that closes a ';' rest-of-line comment: LF, CRLF, or bare CR.
+static constexpr auto line_comment_end =
+    dsl::literal_set(LEXY_LIT("\n"), LEXY_LIT("\r\n"), LEXY_LIT("\r"));
 
 static constexpr auto whitespace = dsl::ascii::space
-    | dsl::lit_c<'%'> >> dsl::until(dsl::newline).or_eof()
-    | dsl::lit_c<';'> >> dsl::until(dsl::newline).or_eof();
+    | dsl::lit_c<'%'> >> dsl::until(line_comment_end).or_eof()
+    | dsl::lit_c<';'> >> dsl::until(line_comment_end).or_eof();
 
 // ─── Result token (shared between lookahead and parsing)
 // ──────────────────────
