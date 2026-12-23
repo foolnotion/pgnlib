@@ -1356,7 +1356,8 @@ struct pgn::game_stream::impl
                 if (c == '\n'
                     || (c == '\r'
                         && (located_upto + 1 == src.size()
-                            || src[located_upto + 1] != '\n'))) {
+                            || src[located_upto + 1] != '\n')))
+                {
                     ++located_at.line;
                     located_at.column = 1;
                 } else if (c == '\r') {
@@ -2037,7 +2038,8 @@ struct pgn::import_stream::impl
         // ahead, so the stream still ends there without an item.
         auto pos = remaining.find_first_not_of(" \t\r\n");
         while (pos != std::string_view::npos
-               && (remaining[pos] == '%' || remaining[pos] == ';')) {
+               && (remaining[pos] == '%' || remaining[pos] == ';'))
+        {
             // Both line kinds end at CR or LF.
             auto const eol = remaining.find_first_of("\r\n", pos);
             if (eol == std::string_view::npos) {
@@ -2087,7 +2089,8 @@ struct pgn::import_stream::impl
         for (;;) {
             auto pos = owned_buf.find_first_not_of(" \t\r\n");
             while (pos != std::string::npos
-                   && (owned_buf[pos] == '%' || owned_buf[pos] == ';')) {
+                   && (owned_buf[pos] == '%' || owned_buf[pos] == ';'))
+            {
                 // Both line kinds end at CR or LF.
                 auto const eol = owned_buf.find_first_of("\r\n", pos);
                 if (eol == std::string::npos) {

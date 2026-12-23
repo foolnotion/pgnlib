@@ -30,8 +30,8 @@ namespace dsl = lexy::dsl;
 // parsers.
 
 // Line ending that closes a ';' rest-of-line comment: LF, CRLF, or bare CR.
-static constexpr auto line_comment_end = dsl::literal_set(
-    LEXY_LIT("\n"), LEXY_LIT("\r\n"), LEXY_LIT("\r"));
+static constexpr auto line_comment_end =
+    dsl::literal_set(LEXY_LIT("\n"), LEXY_LIT("\r\n"), LEXY_LIT("\r"));
 
 static constexpr auto whitespace = dsl::ascii::space
     | dsl::lit_c<'%'> >> dsl::until(line_comment_end).or_eof()

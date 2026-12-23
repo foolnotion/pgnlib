@@ -1661,8 +1661,7 @@ std::size_t line_at_any(std::string_view src, std::size_t offset)
     std::size_t line = 1;
     for (std::size_t i = 0; i < offset && i < src.size(); ++i)
         if (src[i] == '\n'
-            || (src[i] == '\r'
-                && (i + 1 == src.size() || src[i + 1] != '\n')))
+            || (src[i] == '\r' && (i + 1 == src.size() || src[i + 1] != '\n')))
             ++line;
     return line;
 }
@@ -1671,9 +1670,9 @@ std::size_t column_at_any(std::string_view src, std::size_t offset)
 {
     std::size_t column = 1;
     for (std::size_t i = 0; i < offset && i < src.size(); ++i)
-        column = (src[i] == '\n'
-                  || (src[i] == '\r'
-                      && (i + 1 == src.size() || src[i + 1] != '\n')))
+        column =
+            (src[i] == '\n'
+             || (src[i] == '\r' && (i + 1 == src.size() || src[i + 1] != '\n')))
             ? 1
             : column + 1;
     return column;
@@ -2916,7 +2915,8 @@ TEST_CASE("file-leading semicolon comments yield the same games everywhere",
 
     SECTION("import_stream from string_view and path")
     {
-        auto const check = [&](pgn::import_stream& stream) {
+        auto const check = [&](pgn::import_stream& stream)
+        {
             auto it = stream.begin();
             REQUIRE(it != stream.end());
             REQUIRE(it->has_value());
@@ -3119,7 +3119,8 @@ TEST_CASE("semicolon comments between tag pairs parse in every profile",
 
     SECTION("import_stream")
     {
-        auto const check = [&](pgn::import_stream& stream) {
+        auto const check = [&](pgn::import_stream& stream)
+        {
             auto it = stream.begin();
             REQUIRE(it != stream.end());
             REQUIRE(it->has_value());
@@ -3158,7 +3159,8 @@ TEST_CASE("streams keep a lone game preceded by semicolon comments",
     REQUIRE(parsed->size() == 1);
     CHECK(parsed->front().tags.at(0).value == "only");
 
-    auto const check = [&](auto& stream) {
+    auto const check = [&](auto& stream)
+    {
         std::size_t count = 0;
         for (auto& item : stream) {
             REQUIRE(item.has_value());
@@ -3220,7 +3222,8 @@ TEST_CASE("bare-CR semicolon comments end at the carriage return",
         REQUIRE(parsed->front().tags.size() == 2);
         CHECK(parsed->front().tags.at(0).value == "only");
 
-        auto const check_lone = [&](auto& stream) {
+        auto const check_lone = [&](auto& stream)
+        {
             std::size_t count = 0;
             for (auto& item : stream) {
                 REQUIRE(item.has_value());
@@ -3260,7 +3263,8 @@ TEST_CASE("bare-CR semicolon comments end at the carriage return",
 
     SECTION("import_stream keeps every tag of both games")
     {
-        auto const check = [&](pgn::import_stream& stream) {
+        auto const check = [&](pgn::import_stream& stream)
+        {
             auto it = stream.begin();
             REQUIRE(it != stream.end());
             REQUIRE(it->has_value());
@@ -3403,7 +3407,8 @@ TEST_CASE("CRLF semicolon comments stay CR-free across profiles and chunks",
 
     SECTION("import_stream under every chunk size")
     {
-        auto const check = [&](pgn::import_stream& stream) {
+        auto const check = [&](pgn::import_stream& stream)
+        {
             std::size_t count = 0;
             for (auto& item : stream) {
                 REQUIRE(item.has_value());
@@ -3429,13 +3434,14 @@ TEST_CASE("CRLF semicolon comments stay CR-free across profiles and chunks",
 
     SECTION("a trailing note without its terminator at EOF")
     {
-        auto const base = std::string {"[Event \"x\"]\r\n[Result \"*\"]\r\n"
-                                       "\r\n1. e4 ; king's pawn\r\n1...e5 "
-                                       "*\r\n"};
-        for (auto const tail :
-             {std::string_view {"; trailing"},
-              std::string_view {"; trailing\r"},
-              std::string_view {"; trailing\r\n"}}) {
+        auto const base = std::string {
+            "[Event \"x\"]\r\n[Result \"*\"]\r\n"
+            "\r\n1. e4 ; king's pawn\r\n1...e5 "
+            "*\r\n"};
+        for (auto const tail : {std::string_view {"; trailing"},
+                                std::string_view {"; trailing\r"},
+                                std::string_view {"; trailing\r\n"}})
+        {
             auto const src = base + std::string {tail};
             CAPTURE(tail);
 
@@ -3473,21 +3479,23 @@ TEST_CASE("percent escape lines start after any line ending",
     // a ';' note everywhere: it starts at column one after any line ending
     // and ends at the next one, so both games come out complete in every
     // profile, whatever ending the file uses.
-    auto const make = [](std::string_view ending) {
+    auto const make = [](std::string_view ending)
+    {
         return "[Event \"a\"]\n[Result \"1-0\"]\n\n1. e4 1-0"
             + std::string {ending} + "% esc" + std::string {ending}
-            + "[Event \"b\"]\n[Result \"0-1\"]\n\n1. e5 0-1\n";
+        + "[Event \"b\"]\n[Result \"0-1\"]\n\n1. e5 0-1\n";
     };
 
-    for (auto const ending :
-         {std::string_view {"\n"},
-          std::string_view {"\r\n"},
-          std::string_view {"\r"}}) {
+    for (auto const ending : {std::string_view {"\n"},
+                              std::string_view {"\r\n"},
+                              std::string_view {"\r"}})
+    {
         auto const src = make(ending);
         auto const game_b = src.find("[Event \"b\"]");
         CAPTURE(ending);
 
-        auto const check_game_b = [&](auto const& tags) {
+        auto const check_game_b = [&](auto const& tags)
+        {
             REQUIRE(tags.size() == 2);
             CHECK(tags[0].key == "Event");
             CHECK(tags[0].value == "b");
@@ -3512,7 +3520,8 @@ TEST_CASE("percent escape lines start after any line ending",
         REQUIRE(from_file->size() == 2);
         check_game_b((*from_file)[1].tags);
 
-        auto const check_import = [&](pgn::import_stream& stream) {
+        auto const check_import = [&](pgn::import_stream& stream)
+        {
             auto it = stream.begin();
             REQUIRE(it != stream.end());
             REQUIRE(it->has_value());
@@ -3591,10 +3600,10 @@ TEST_CASE("percent escape lines start after any line ending",
     // the last game instead of junk movetext — with or without the CR.
     auto const base =
         std::string {"[Event \"x\"]\r[Result \"*\"]\r\r1. e4 *\r"};
-    for (auto const tail :
-         {std::string_view {"% note"},
-          std::string_view {"% note\r"},
-          std::string_view {"% note\r\n"}}) {
+    for (auto const tail : {std::string_view {"% note"},
+                            std::string_view {"% note\r"},
+                            std::string_view {"% note\r\n"}})
+    {
         auto const src = base + std::string {tail};
         CAPTURE(tail);
 
@@ -3660,7 +3669,8 @@ TEST_CASE("game_stream keeps column one across bare-CR record boundaries",
         REQUIRE((*parsed)[1].moves.size() == 1);
         CHECK((*parsed)[1].moves.at(0).san == "e5");
 
-        auto const check_import = [&](pgn::import_stream& stream) {
+        auto const check_import = [&](pgn::import_stream& stream)
+        {
             auto it = stream.begin();
             REQUIRE(it != stream.end());
             REQUIRE(it->has_value());
@@ -3764,8 +3774,7 @@ TEST_CASE("LF and CRLF percent lines keep framing across chunk boundaries",
     for (char c : k_lf)
         (c == '\n' ? (crlf += '\r', crlf += '\n') : (crlf += c));
 
-    for (auto const src :
-         {std::string_view {k_lf}, std::string_view {crlf}}) {
+    for (auto const src : {std::string_view {k_lf}, std::string_view {crlf}}) {
         CAPTURE(src);
 
         auto parsed = pgn::parse_string(src);
@@ -3776,7 +3785,8 @@ TEST_CASE("LF and CRLF percent lines keep framing across chunk boundaries",
         CHECK((*parsed)[0].result == pgn::result::unknown);
         CHECK((*parsed)[1].result == pgn::result::white);
 
-        auto const check_import = [&](pgn::import_stream& stream) {
+        auto const check_import = [&](pgn::import_stream& stream)
+        {
             auto it = stream.begin();
             REQUIRE(it != stream.end());
             REQUIRE(it->has_value());
@@ -3902,7 +3912,8 @@ TEST_CASE("semicolons inside strings and brace comments stay literal",
 
     SECTION("import_stream keeps raw tag bytes under every chunk size")
     {
-        auto const check = [&](pgn::import_stream& stream) {
+        auto const check = [&](pgn::import_stream& stream)
+        {
             auto it = stream.begin();
             REQUIRE(it != stream.end());
             REQUIRE(it->has_value());
@@ -3935,10 +3946,10 @@ TEST_CASE("semicolon comment lines at EOF end cleanly everywhere",
 {
     SECTION("comment-only input holds no game")
     {
-        for (auto const src :
-             {std::string_view {"; only a comment"},
-              std::string_view {"; only a comment\r"},
-              std::string_view {"; one\r; two"}}) {
+        for (auto const src : {std::string_view {"; only a comment"},
+                               std::string_view {"; only a comment\r"},
+                               std::string_view {"; one\r; two"}})
+        {
             CAPTURE(src);
             // The grammar's file rule is an optional game list, so a
             // comment-only input eagerly parses to zero games.
@@ -3960,12 +3971,13 @@ TEST_CASE("semicolon comment lines at EOF end cleanly everywhere",
 
     SECTION("a trailing note after the last game, at EOF")
     {
-        auto const base = std::string {"[Event \"x\"]\n[Result \"*\"]\n\n"
-                                       "1. e4 *\n"};
-        for (auto const tail :
-             {std::string_view {"; eof note"},
-              std::string_view {"; eof note\r"},
-              std::string_view {"; eof note\r\n"}}) {
+        auto const base = std::string {
+            "[Event \"x\"]\n[Result \"*\"]\n\n"
+            "1. e4 *\n"};
+        for (auto const tail : {std::string_view {"; eof note"},
+                                std::string_view {"; eof note\r"},
+                                std::string_view {"; eof note\r\n"}})
+        {
             auto const src = base + std::string {tail};
             CAPTURE(tail);
 
@@ -4031,7 +4043,8 @@ TEST_CASE("import_stream surfaces leading junk instead of dropping the archive",
     // Eager parsing is all-or-nothing: the whole input is rejected.
     CHECK_FALSE(pgn::parse_string(source).has_value());
 
-    auto const check = [&](pgn::import_stream& stream) {
+    auto const check = [&](pgn::import_stream& stream)
+    {
         auto it = stream.begin();
         REQUIRE(it != stream.end());
         REQUIRE_FALSE(it->has_value());
