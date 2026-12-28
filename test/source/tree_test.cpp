@@ -2,10 +2,12 @@
 // oracle is pgnlib's existing eager parser (parse_string) on real documents,
 // plus hand-written trees.
 
+#include <algorithm>
 #include <climits>
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "pgnlib/tree.hpp"
@@ -422,10 +424,10 @@ TEST_CASE("tree: move numbers follow pgnlib's integer range, zeros included",
     for (auto const* bad : {"2147483648", "00000000002147483648", "9999999999"})
     {
         INFO(bad);
-        auto const v = build_all(std::string {"[Event \"E\"]\n\n"} + bad
-                                     + ".e4 *",
-                                 {},
-                                 pgn::stop_reason::malformed);
+        auto const v =
+            build_all(std::string {"[Event \"E\"]\n\n"} + bad + ".e4 *",
+                      {},
+                      pgn::stop_reason::malformed);
         CHECK(v.empty());
     }
 }
@@ -484,6 +486,60 @@ TEST_CASE(
     }
 }
 
+TEST_CASE("tree: comments between and inside tag pairs are located exactly",
+          "[tree][locations]")
+{
+    // Between pairs (a game opens with a tag: a comment before it is a stray),
+    // after the bracket, around the name, around the value and
+    // before the bracket that closes, on one line and across lines, with `%`
+    // and `;` trivia too.  Every position is the one of its first byte.
+    auto const text =
+        "[A {b} \"x\" {c}]\n"
+        "[ ; d\n"
+        "% e\n"
+        "B\n"
+        "{f}\"y\"]{g}\n"
+        "[{h}C \"z\"] ;i\n"
+        "1. e4 {m} *"s;
+    auto const g = one(text);
+    REQUIRE(g.has_value());
+    auto const where = [&](std::string_view needle)
+    {
+        auto const at = text.find(needle);
+        REQUIRE(at != std::string::npos);
+        auto const before = std::string_view {text}.substr(0, at);
+        auto const line = static_cast<std::size_t>(
+                              std::count(before.begin(), before.end(), '\n'))
+            + 1;
+        auto const column = at - (before.rfind('\n') + 1) + 1;  // npos + 1 == 0
+        return std::tuple {at, line, column};
+    };
+    auto const same =
+        [&](pgn::source_location const& l, std::string_view needle)
+    {
+        INFO(needle);
+        auto const [offset, line, column] = where(needle);
+        CHECK(l.byte_offset == offset);
+        CHECK(l.line == line);
+        CHECK(l.column == column);
+    };
+    REQUIRE(g->tags.size() == 3);
+    same(g->tags[0].location, "[A");
+    same(g->tags[1].location, "[ ;");
+    same(g->tags[2].location, "[{h}");
+    REQUIRE(g->leading_comments.size() == 7);
+    same(g->leading_comments[0].location, "{b}");
+    same(g->leading_comments[1].location, "{c}");
+    same(g->leading_comments[2].location, "; d");
+    same(g->leading_comments[3].location, "{f}");
+    same(g->leading_comments[4].location, "{g}");
+    same(g->leading_comments[5].location, "{h}");
+    same(g->leading_comments[6].location, ";i");
+    REQUIRE(g->moves.size() == 1);
+    same(g->moves[0].location, "e4");  // not glued to its number
+    REQUIRE(g->moves[0].comment.has_value());
+}
+
 TEST_CASE(
     "tree: an explicit zero move number is a number; a bare period run is not",
     "[tree]")
@@ -534,8 +590,8 @@ TEST_CASE(
             std::size_t index;  // of the zero-valued num event
             char first;
         };
-        for (auto const& r : {ev_row {"0.e4 *", 0, '0'},
-                              ev_row {"1 ...e4 *", 1, '.'}})
+        for (auto const& r :
+             {ev_row {"0.e4 *", 0, '0'}, ev_row {"1 ...e4 *", 1, '.'}})
         {
             INFO(r.text);
             pgn::record_stream rs(pgn::make_source(r.text));

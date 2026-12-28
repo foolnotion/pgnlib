@@ -407,10 +407,13 @@ struct dots_ev
 };
 
 // A digit-led symbol that is neither a whole number nor a result is rejected
-// whole, at its first byte.
+// whole, at its first byte.  A draw marker that runs into symbol characters
+// (`1/2-1/21-0`) is such a symbol; the callers try the results first.
 struct digit_item
 {
-    static constexpr auto rule = dsl::peek(whole_number) >> dsl::p<num_ev>
+    static constexpr auto rule = dsl::peek(LEXY_LIT("1/2-1/2"))
+            >> dsl::error<bad_symbol>
+        | dsl::peek(whole_number) >> dsl::p<num_ev>
         | dsl::else_ >> dsl::error<bad_symbol>;
     static constexpr auto value = lexy::noop;
 };
@@ -462,17 +465,18 @@ struct close_ev
                    lexy::values);
 };
 
-// A result is exactly one of four tokens.  `1-0` and `0-1` end at the first
-// byte that is not a symbol character; `1/2-1/2` and `*` are self-terminating.
+// A result is exactly one of four tokens.  Every one but `*` ends at the first
+// byte that is not a symbol character (so `1/2-1/21-0` is one rejected token);
+// `*` is self-terminating, so `1-0*` is two results.
 inline constexpr auto res_table = lexy::symbol_table<std::uint32_t>
                                       .map<LEXY_SYMBOL("1-0")>(0U)
                                       .map<LEXY_SYMBOL("0-1")>(1U)
                                       .map<LEXY_SYMBOL("1/2-1/2")>(2U)
                                       .map<LEXY_SYMBOL("*")>(3U);
-inline constexpr auto result_tok =
-    dsl::token(dsl::literal_set(LEXY_LIT("1/2-1/2"), LEXY_LIT("*"))
-               | dsl::literal_set(LEXY_LIT("1-0"), LEXY_LIT("0-1"))
-                   >> dsl::peek_not(sym_char));
+inline constexpr auto result_tok = dsl::token(
+    dsl::literal_set(LEXY_LIT("1/2-1/2"), LEXY_LIT("1-0"), LEXY_LIT("0-1"))
+        >> dsl::peek_not(sym_char)
+    | LEXY_LIT("*"));
 
 struct res_ev
 {
@@ -585,15 +589,15 @@ struct bom_mark
 struct core_mark
 {
     static constexpr auto rule = dsl::position;
-    static constexpr auto value = lexy::bind(
-        lexy::callback<void>(
-            [](state const& s, char const*)
-            {
-                s.f->core_end = s.f->content_end;
-                s.f->core_provisional = *s.at_end;
-            }),
-        lexy::parse_state,
-        lexy::values);
+    static constexpr auto value =
+        lexy::bind(lexy::callback<void>(
+                       [](state const& s, char const*)
+                       {
+                           s.f->core_end = s.f->content_end;
+                           s.f->core_provisional = *s.at_end;
+                       }),
+                   lexy::parse_state,
+                   lexy::values);
 };
 // An attachment opener is visible here (the look-ahead behind elided
 // whitespace).
@@ -696,7 +700,7 @@ struct opener_probe
 
 // ──────────────────────── whitespace between units ────────────────────────
 // Whitespace is not an item.  The adapter releases it as soon as the grammar
-// has recognised it.  The value is the end of the whitespace.
+// has recognized it.  The value is the end of the whitespace.
 struct ws_run
 {
     static constexpr std::size_t max_recursion_depth = 0;

@@ -35,32 +35,23 @@ struct build_error
 
 // Builds the owning tree of a game unit.
 //
-// PRECONDITION: `u` is the unit most recently returned by `record_stream::next()`
-// with every field unmodified, and its views are still valid.  The views
-// belong to the stream's implementation, which moves with the stream: the
-// stream that holds it has not called `next()` since and has not been
-// destroyed, and that implementation has not been replaced by move-assigning
-// onto its stream.  Moving the stream (construction, or assignment onto
-// another one) keeps the views valid, and destroying a moved-from stream does
-// not end them.  Its `bytes` and `events` are borrowed
-// from the stream (see `record_stream::next()`); the events are trusted to be
-// the reader's (balanced, in source order, a tag event followed by its key and
-// value, every span inside `bytes`).
-// A hand-built or edited unit (for instance one holding only a `tag` event)
-// violates this: the behavior is undefined, and nothing is validated.
+// PRECONDITION: `u` is the unit most recently returned by
+// `record_stream::next()` with every field unmodified, and its views are still
+// valid: the stream has not called `next()` since, has not been destroyed, and
+// its implementation has not been replaced by move-assignment (moving the
+// stream keeps the views valid; see `record_stream::next()`).  The events are
+// trusted to be the reader's, so a hand-built or edited unit is undefined
+// behavior and nothing is validated.
 //
 // Ownership follows pgnlib's existing model:
 //   * comments before the first move of a line go to `leading_comments` of the
-//   game /
-//     variation (comments in the tag section included); later ones annotate the
-//     last move; comments after the result go to `trailing_comments`;
+//     game or variation (comments in the tag section included); later ones
+//     annotate the last move; comments after the result go to
+//     `trailing_comments`;
 //   * `%` escape lines are ignored;
-//   * a move's `number` is the last move number before it (0 if none; an
-//   explicit `0` is a number, a bare run of periods is not); a glued `1.e4`
-//     or `0.e4` is located at its number;
-//   * tag values are decoded (\" and \\); comment text is copied verbatim (the
-//   bytes
-//     between the braces, or after the ';'), without validating an encoding.
+//   * a move's `number` is the last move number before it (0 if none); a glued
+//     `1.e4` is located at its number;
+//   * tag values are decoded (\" and \\); comment text is copied verbatim.
 PGNLIB_EXPORT auto build_game(unit const& u) -> tl::expected<game, build_error>;
 
 }  // namespace pgn

@@ -207,8 +207,7 @@ constexpr std::size_t parse_credit_net = parse_credit_per_byte - 1;
 
 static_assert(max_window_bytes <= static_cast<std::size_t>(
                   std::numeric_limits<std::ptrdiff_t>::max() / 2));
-static_assert(max_window_bytes
-              <= static_cast<std::size_t>(
+static_assert(max_window_bytes <= static_cast<std::size_t>(
                   std::numeric_limits<std::streamsize>::max() / 2));
 static_assert(max_window_bytes <= std::numeric_limits<std::uint32_t>::max());
 
@@ -358,8 +357,8 @@ struct record_stream::impl
     // returned.
     auto conclude(stop s) -> step
     {
-        if (s.why != stop_reason::cancelled && polled()) {
-            s.why = stop_reason::cancelled;
+        if (s.why != stop_reason::canceled && polled()) {
+            s.why = stop_reason::canceled;
             s.fragment = {};
         }
         latched = s;
@@ -367,7 +366,7 @@ struct record_stream::impl
     }
 
     // One call of the source, with the cancellation poll in front of it.
-    // Returns false when cancelled (nothing was called).  Bytes returned
+    // Returns false when canceled (nothing was called).  Bytes returned
     // together with an error are kept.
     auto call_source(std::span<char> out, std::size_t& got) -> bool
     {
@@ -397,12 +396,12 @@ struct record_stream::impl
     }
 
     // Reads into the free window space, at most `limit` bytes.  false:
-    // cancelled before the call.  `credit` grows with the bytes delivered.
+    // canceled before the call.  `credit` grows with the bytes delivered.
     auto refill(std::size_t limit = npos) -> bool
     {
         auto const size = win.size();
-        auto const want = std::min(
-            {win.cap() - size, std::max(o.read_bytes, size), limit});
+        auto const want =
+            std::min({win.cap() - size, std::max(o.read_bytes, size), limit});
         auto* dst = win.tail(want);
         std::size_t got = 0;
         if (have_probe) {  // a byte read ahead to test for the end of input at
@@ -428,7 +427,8 @@ struct record_stream::impl
         credit = credit > top - gain ? top : credit + gain;
     }
     // Bytes the next attempt reads: the resident ones, or, once the separator
-    // behind the core is elided and only the opener probe runs, those behind it.
+    // behind the core is elided and only the opener probe runs, those behind
+    // it.
     [[nodiscard]] auto cost(bool probing) const -> std::size_t
     {
         return probing ? win.size() - hole : win.size();
@@ -437,7 +437,7 @@ struct record_stream::impl
     void spend(std::size_t bytes) { credit -= std::min(credit, bytes); }
 
     // At a full window: one byte tells whether the input continues.  The byte
-    // is never parsed in this attempt.  false: cancelled before the call.
+    // is never parsed in this attempt.  false: canceled before the call.
     auto probe_input() -> bool
     {
         if (have_probe || eof || io_failed)
@@ -551,19 +551,19 @@ struct record_stream::impl
     }
 
     // Whitespace before a unit (and a BOM at offset 0) is released as the
-    // grammar recognises it. Returns the terminal step when the stream must
+    // grammar recognizes it. Returns the terminal step when the stream must
     // stop.
     auto gap() -> std::optional<step>
     {
         ph = phase::gap;
         for (;;) {
             if (polled())
-                return conclude(phase_stop(stop_reason::cancelled));
+                return conclude(phase_stop(stop_reason::canceled));
             if (win.size() == 0 && !eof) {
                 if (io_failed)
                     return conclude(phase_stop(stop_reason::source_error));
                 if (!refill())
-                    return conclude(phase_stop(stop_reason::cancelled));
+                    return conclude(phase_stop(stop_reason::canceled));
                 continue;
             }
             bool hit = false;
@@ -588,7 +588,7 @@ struct record_stream::impl
                 return conclude(phase_stop(stop_reason::source_error));
             if (win.size() >= win.cap()) {
                 if (!probe_input())
-                    return conclude(phase_stop(stop_reason::cancelled));
+                    return conclude(phase_stop(stop_reason::canceled));
                 if (eof)
                     continue;  // the next attempt is final
                 if (io_failed)
@@ -596,7 +596,7 @@ struct record_stream::impl
                 return conclude(exceeded_stop(npos));
             }
             if (!refill())
-                return conclude(phase_stop(stop_reason::cancelled));
+                return conclude(phase_stop(stop_reason::canceled));
         }
     }
 
@@ -614,7 +614,7 @@ struct record_stream::impl
         if (!ovf)
             u.events = {ev.data(), ev.size()};
         if (polled()) {  // the outcome is decided but unpublished
-            auto s = make_stop(stop_reason::cancelled, stop_site::unit);
+            auto s = make_stop(stop_reason::canceled, stop_site::unit);
             s.begin = front;
             s.at = u.end;
             latched = s;
@@ -661,7 +661,7 @@ struct record_stream::impl
                                // the opener probe runs
         for (;;) {
             if (polled())
-                return conclude(phase_stop(stop_reason::cancelled));
+                return conclude(phase_stop(stop_reason::canceled));
             facts pf;
             attempt a;
             spend(cost(probing));
@@ -703,14 +703,14 @@ struct record_stream::impl
                     && (!probing || pf.opener_at < 0))
                 {
                     if (polled())  // the elision parse is a parse attempt
-                        return conclude(phase_stop(stop_reason::cancelled));
+                        return conclude(phase_stop(stop_reason::canceled));
                     if (elide()) {
                         probing = true;
                         continue;
                     }
                 }
                 if (!probe_input())
-                    return conclude(phase_stop(stop_reason::cancelled));
+                    return conclude(phase_stop(stop_reason::canceled));
                 if (eof)
                     continue;  // the next attempt is final
                 if (io_failed)
@@ -718,7 +718,7 @@ struct record_stream::impl
                 return conclude(exceeded_stop(npos));
             }
             if (!refill())
-                return conclude(phase_stop(stop_reason::cancelled));
+                return conclude(phase_stop(stop_reason::canceled));
             // A short read: gather the bytes that pay for the next attempt
             // before the grammar restarts, unless the parse work earned so far
             // already does.  No more than they take is asked for.
@@ -726,8 +726,9 @@ struct record_stream::impl
                    && win.size() < win.cap() && credit < cost(probing))
             {
                 auto const deficit = cost(probing) - credit;
-                if (!refill((deficit + parse_credit_net - 1) / parse_credit_net))
-                    return conclude(phase_stop(stop_reason::cancelled));
+                if (!refill((deficit + parse_credit_net - 1)
+                            / parse_credit_net))
+                    return conclude(phase_stop(stop_reason::canceled));
             }
         }
     }

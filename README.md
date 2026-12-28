@@ -126,7 +126,7 @@ evidence, identity" in the spec).
 Unit views (`unit::bytes`, `events`) are borrowed from the stream and die at its next `next()`, at
 its destruction, or when another stream is move-assigned onto it. `stop::fragment` dies only at the
 last two; a repeated `next()` returns the latched stop and leaves it alone. Chunking leaves the
-logical units and positions unchanged only in runs that are fault-free, not cancelled and in which
+logical units and positions unchanged only in runs that are fault-free, not canceled and in which
 no `source` or `cancel` call throws; `stop::ec` and the evidence fields are observations that depend
 on the call schedule.
 

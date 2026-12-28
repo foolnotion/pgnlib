@@ -1,4 +1,3 @@
-#include <algorithm>
 #include <optional>
 #include <span>
 #include <string>
@@ -15,11 +14,11 @@ namespace pgn
 namespace
 {
 
-// Source locations of event offsets.  Events come in source order except for
-// the trivia inside a tag pair, which precedes its pair.  A cursor serves the
-// forward queries; the first query that goes back builds an index of the line
-// breaks once, which then answers every query in logarithmic time (a unit never
-// starts with a byte-order mark, so a column is plain arithmetic).
+// Source locations of event offsets, asked for in ascending order: one cursor
+// that counts the bytes between consecutive queries, so the memory is constant
+// and the work linear in the unit.  The events themselves are not in source
+// order where the trivia inside a tag pair precede the pair; the builder
+// locates the pair's opener first (see `builder::locate_tag_ahead`).
 class locator
 {
   public:
@@ -28,43 +27,20 @@ class locator
         , pos_(u.begin)
     {
     }
+    // `rel` must not be below an earlier query.
     auto at(std::uint32_t rel) -> source_location
     {
-        if (indexed_)
-            return indexed(rel);
-        if (rel < off_) {
-            index();
-            return indexed(rel);
+        if (rel != off_) {
+            pos_ = detail::advance(pos_, u_->bytes.substr(off_, rel - off_));
+            off_ = rel;
         }
-        pos_ = detail::advance(pos_, u_->bytes.substr(off_, rel - off_));
-        off_ = rel;
         return {pos_.offset, pos_.line, pos_.column};
     }
 
   private:
-    void index()
-    {
-        for (auto i = u_->bytes.find('\n'); i != std::string_view::npos;
-             i = u_->bytes.find('\n', i + 1))
-            breaks_.push_back(i);
-        indexed_ = true;
-    }
-    auto indexed(std::size_t rel) const -> source_location
-    {
-        // lines begun before `rel`: the breaks at offsets below it
-        auto const lines = static_cast<std::size_t>(
-            std::ranges::lower_bound(breaks_, rel) - breaks_.begin());
-        auto const& b = u_->begin;
-        return {b.offset + rel,
-                b.line + lines,
-                lines == 0 ? b.column + rel : rel - breaks_[lines - 1]};
-    }
-
     unit const* u_;
     std::size_t off_ = 0;
     position pos_;
-    bool indexed_ = false;
-    std::vector<std::size_t> breaks_;
 };
 
 struct builder
@@ -73,6 +49,8 @@ struct builder
     std::span<event const> ev;
     std::size_t i = 0;
     locator loc;
+    std::size_t scanned = 0;  // first event at or after `i` that is no trivia
+    std::optional<source_location> tag_at;  // the located opener of ev[scanned]
 
     explicit builder(unit const& source)
         : u(source)
@@ -89,6 +67,37 @@ struct builder
     auto error_at(build_error::code c, event const& e) -> build_error
     {
         return {c, loc.at(e.begin)};
+    }
+
+    static auto is_trivia(event const& e) -> bool
+    {
+        return e.kind == token::cmt || e.kind == token::semi
+            || e.kind == token::esc;
+    }
+
+    // A comment event inside a tag pair comes before the pair's own events,
+    // yet lies after its opener.  Locate that opener now, while the cursor has
+    // not passed it, and keep it for `make_tag`.  Every trivia event is
+    // scanned once in all: the scan resumes where the last one stopped.
+    void locate_tag_ahead(event const& e)
+    {
+        if (tag_at)
+            return;
+        if (scanned <= i) {
+            scanned = i;
+            while (scanned != ev.size() && is_trivia(ev[scanned]))
+                ++scanned;
+        }
+        if (scanned != ev.size() && ev[scanned].kind == token::tag
+            && ev[scanned].begin < e.begin)
+            tag_at = loc.at(ev[scanned].begin);
+    }
+
+    // Comment of the tag section, which may lie inside a tag pair.
+    auto make_tag_section_comment(event const& e) -> comment
+    {
+        locate_tag_ahead(e);
+        return make_comment(e);
     }
 
     // {text} without the braces, or ;text without the semicolon.
@@ -127,7 +136,8 @@ struct builder
                 ++k;
             value.push_back(raw[k]);
         }
-        auto where = loc.at(t.begin);
+        auto const where = tag_at ? *tag_at : loc.at(t.begin);
+        tag_at.reset();
         i += 3;
         return tag {std::string {key}, std::move(value), where};
     }
@@ -267,7 +277,7 @@ auto build_game(unit const& u) -> tl::expected<game, build_error>
         if (e.kind == token::tag)
             g.tags.push_back(b.make_tag());
         else if (e.kind == token::cmt || e.kind == token::semi) {
-            g.leading_comments.push_back(b.make_comment(e));
+            g.leading_comments.push_back(b.make_tag_section_comment(e));
             ++b.i;
         } else if (e.kind == token::esc)
             ++b.i;

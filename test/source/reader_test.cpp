@@ -454,11 +454,85 @@ TEST_CASE(
     }
     expect("1-0*"s, {{game_kind, 0, 3}, {game_kind, 3, 4, 1, 4}}, eof_at(4, 4));
     expect("1-0."s, {{game_kind, 0, 3}}, bad_at(3, 3, 3, ""));
-    expect("1/2-1/2x"s, {{game_kind, 0, 7}}, bad_at(7, 8, 7, "x"));
     expect("1/2-1/2 *"s,
            {{game_kind, 0, 7}, {game_kind, 8, 9, 1, 9}},
            eof_at(9, 9));
     CHECK(run("123456789 e4 *"s).units.size() == 1);
+}
+
+TEST_CASE(
+    "reader S5-S8: a draw marker is a symbol, so a symbol character after it "
+    "rejects the whole token",
+    "[reader][syntax]")
+{
+    // One rejected token, anchored at its first byte, whatever the chunking:
+    // no game is published for the draw, and no second game for what follows.
+    for (auto const* bad :
+         {"1/2-1/2x", "1/2-1/21-0", "1/2-1/20-1", "1/2-1/2_", "1/2-1/2-"})
+    {
+        INFO(bad);
+        expect(bad, {}, bad_at(0, 0, 0, ""));
+    }
+    auto const tagged = "[Event \"G\"]\n1. e4 "s;
+    expect(tagged + "1/2-1/21-0\n",
+           {},
+           bad_at(0, tagged.size(), 0, tagged, stop_site::unit, 2, 7));
+    expect("e4 (e5 1/2-1/2x) *"s, {}, bad_at(0, 7, 0, "e4 (e5 "));
+    // A decisive result is no different.
+    expect(tagged + "1-01-0\n",
+           {},
+           bad_at(0, tagged.size(), 0, tagged, stop_site::unit, 2, 7));
+}
+
+TEST_CASE(
+    "reader S5-S8: a self-terminating token or a comment may follow any result "
+    "without whitespace",
+    "[reader][syntax]")
+{
+    expect("1/2-1/2*"s,
+           {{game_kind, 0, 7}, {game_kind, 7, 8, 1, 8}},
+           eof_at(8, 8));
+    expect("[Event \"G\"]\n1/2-1/2*"s,
+           {{game_kind, 0, 19}, {game_kind, 19, 20, 2, 8}},
+           eof_at(20, 20));
+    expect("1/2-1/2{c}"s, {{game_kind, 0, 10}}, eof_at(10, 10));
+    expect("1/2-1/2;c\n"s, {{game_kind, 0, 9}}, eof_at(10, 9, 2, 1));
+    expect("1-0{c}"s, {{game_kind, 0, 6}}, eof_at(6, 6));
+    expect("1-0*1/2-1/2x"s,
+           {{game_kind, 0, 3}, {game_kind, 3, 4, 1, 4}},
+           bad_at(4, 4, 4, ""));
+    auto const o = run("1/2-1/2{c}"s);
+    REQUIRE(o.units.size() == 1);
+    CHECK(same_events(o.units[0].events,
+                      {ev(token::res, 0, 7, 2), ev(token::cmt, 7, 10)}));
+}
+
+TEST_CASE(
+    "reader S5-S8: a read that ends right after a draw marker does not publish "
+    "it before the next bytes",
+    "[reader][syntax]")
+{
+    auto const head = "[Event \"G\"]\n1. e4 1/2-1/2"s;
+    for (auto policy : {reparse_policy::amortized, reparse_policy::immediate}) {
+        stream_options o;
+        o.reparse = policy;
+        for (auto const* tail : {"1-0\n", "x\n"}) {
+            INFO(tail);
+            source_log log;
+            record_stream rs(scripted({{head, {}, {}}, {tail, {}, {}}}, log),
+                             o);
+            auto const r = drain(rs);
+            CHECK(r.units.empty());
+            CHECK(r.end.why == stop_reason::malformed);
+            CHECK(r.end.at.offset == head.size() - 7);
+        }
+        // The end of the input after the marker decides it.
+        source_log log;
+        record_stream rs(scripted({{head, {}, {}}}, log), o);
+        auto const r = drain(rs);
+        CHECK(r.units.size() == 1);
+        CHECK(r.end.why == stop_reason::eof);
+    }
 }
 
 TEST_CASE("reader S9-S11: tag names", "[reader][syntax]")
@@ -582,9 +656,9 @@ TEST_CASE(
     // trivia inside a tag pair come first (pgnlib's completion order); a
     // column-one % line is an escape there
     auto const t = "[A\n% e\n{c} \"x\"]\n1. e4 *"s;
-    auto const ot = run(t);
-    REQUIRE(ot.units.size() == 1);
-    CHECK(same_events(ot.units[0].events,
+    auto const trivia = run(t);
+    REQUIRE(trivia.units.size() == 1);
+    CHECK(same_events(trivia.units[0].events,
                       {ev(token::esc, 3, 6),
                        ev(token::cmt, 7, 10),
                        ev(token::tag, 0, 15),
@@ -763,7 +837,7 @@ TEST_CASE("reader C1-C3: cancellation at a decision point", "[reader][faults]")
         record_stream rs(scripted(steps, log), o);
         auto const r = drain(rs);
         CHECK(r.units.empty());
-        CHECK(r.end.why == stop_reason::cancelled);
+        CHECK(r.end.why == stop_reason::canceled);
         CHECK(r.end.site == stop_site::attachment);
         CHECK(begin_of(r.end) == 0);
         CHECK(r.end.at.offset == 1);
@@ -789,7 +863,7 @@ TEST_CASE("reader C1-C3: cancellation at a decision point", "[reader][faults]")
         record_stream rs(chunked(in, whole(), log2), o);
         auto const r = drain(rs);
         CHECK(r.units.empty());
-        CHECK(r.end.why == stop_reason::cancelled);
+        CHECK(r.end.why == stop_reason::canceled);
         CHECK(r.end.site == stop_site::unit);
         CHECK(begin_of(r.end) == 0);
         CHECK(r.end.at.offset == 1);
@@ -807,7 +881,7 @@ TEST_CASE("reader C1-C3: cancellation at a decision point", "[reader][faults]")
         record_stream rs(scripted(steps, log), o);
         auto const r = drain(rs);
         CHECK(r.units.empty());
-        CHECK(r.end.why == stop_reason::cancelled);
+        CHECK(r.end.why == stop_reason::canceled);
         CHECK(r.end.site == stop_site::attachment);
         CHECK(begin_of(r.end) == 0);
         CHECK(r.end.at.offset == 1);
@@ -1365,6 +1439,7 @@ TEST_CASE("reader: a smaller window never yields a different unit or rejection",
         {"S4", "1.e4 $256 *"},
         {"S7", "1-0."},
         {"S8", "1/2-1/2x"},
+        {"S8 run-on", "[A \"x\"] e4 1/2-1/21-0"},
         {"S13", "1-0 junk"},
         {"tag line", "[A \"x\"] 1. e4 \n[B \"y\"] *"},
         {"nesting", "e4 (d4 (c4 (b4))) *"},
@@ -1549,7 +1624,7 @@ TEST_CASE("reader: cancellation at every poll publishes nothing after the poll",
                 record_stream r2(chunked(d.text, plan, l2), oc);
                 auto const c = drain(r2);
                 INFO("cancel at poll " << p << " of " << total);
-                REQUIRE(c.end.why == stop_reason::cancelled);
+                REQUIRE(c.end.why == stop_reason::canceled);
                 REQUIRE(same_prefix(base, c));
                 // unit i was decided at poll at_publication[i]: it is published
                 // only if that poll was false
@@ -1563,7 +1638,7 @@ TEST_CASE("reader: cancellation at every poll publishes nothing after the poll",
                     == (expected == 0 ? pt(0) : base.units[expected - 1].end));
                 // sticky
                 auto again = r2.next();
-                REQUIRE(std::get<stop>(again).why == stop_reason::cancelled);
+                REQUIRE(std::get<stop>(again).why == stop_reason::canceled);
             }
         }
     }
@@ -1669,9 +1744,10 @@ TEST_CASE("reader R2: an end-of-input fact is not a prefix fact",
     CHECK(o.units[0].end.offset == 8);
 }
 
-TEST_CASE("reader R3: a source edited between verification and parse is not "
-          "an uninterrupted read of any version",
-          "[reader][resume]")
+TEST_CASE(
+    "reader R3: a source edited between verification and parse is not "
+    "an uninterrupted read of any version",
+    "[reader][resume]")
 {
     // The committed unit `*` ends at offset 1 with watermark 4: the reader
     // looked ahead over the whole of `** *`.
@@ -1748,8 +1824,9 @@ TEST_CASE(
 {
     // The destination's own views are never read after the assignment: the
     // contract only says they are invalid, not how or when they are freed.
-    SECTION("the destination continues with the source's input; copies taken "
-            "before the assignment are the consumer's")
+    SECTION(
+        "the destination continues with the source's input; copies taken "
+        "before the assignment are the consumer's")
     {
         record_stream dest(owned_source("1. e4 * *"));
         auto s = dest.next();
@@ -1764,7 +1841,8 @@ TEST_CASE(
         CHECK(std::get<unit>(next).begin == pt(0));
         CHECK(std::get<unit>(next).bytes == "*");
     }
-    SECTION("a destination stopped before the assignment is live again after it")
+    SECTION(
+        "a destination stopped before the assignment is live again after it")
     {
         record_stream dest(owned_source("1. e4 )"));
         auto s = dest.next();
@@ -1792,14 +1870,14 @@ TEST_CASE(
         record_stream dest(owned_source("%"));
         dest = std::move(src);
         CHECK(std::string {u.bytes} == copy);
-        CHECK(std::ranges::equal(
-            u.events,
-            events,
-            [](event const& a, event const& b)
-            {
-                return a.begin == b.begin && a.end == b.end
-                    && a.value == b.value && a.kind == b.kind;
-            }));
+        CHECK(std::ranges::equal(u.events,
+                                 events,
+                                 [](event const& a, event const& b)
+                                 {
+                                     return a.begin == b.begin && a.end == b.end
+                                         && a.value == b.value
+                                         && a.kind == b.kind;
+                                 }));
         auto const next = dest.next();  // continues the moved stream
         REQUIRE(std::holds_alternative<unit>(next));
         CHECK(std::get<unit>(next).begin == pt(8, 1, 9));
@@ -1818,11 +1896,13 @@ TEST_CASE(
     }
 }
 
-TEST_CASE("reader: a stop's error code depends on the call schedule, not "
-          "only on the bytes",
-          "[reader][faults]")
+TEST_CASE(
+    "reader: a stop's error code depends on the call schedule, not "
+    "only on the bytes",
+    "[reader][faults]")
 {
-    auto const policies = {reparse_policy::amortized, reparse_policy::immediate};
+    auto const policies = {reparse_policy::amortized,
+                           reparse_policy::immediate};
     SECTION("`)*` with the error in one call: the error is latched")
     {
         for (auto policy : policies) {
@@ -2179,7 +2259,8 @@ TEST_CASE("reader: short reads cost linear parse work and bounded latency",
     auto const decisive = game.size() + 2;
     CHECK(u.seen.source_offset >= decisive);
     // A decision may wait for at most the bytes that pay for the next parse:
-    // ceil((resident - credit) / 7), so at most a seventh of the resident bytes.
+    // ceil((resident - credit) / 7), so at most a seventh of the resident
+    // bytes.
     CHECK(u.seen.source_offset <= decisive + (decisive + 6) / 7);
     auto const first_polls = polls;
     auto const first_calls = log.calls;
@@ -2274,23 +2355,15 @@ TEST_CASE("reader: a core that rested on the window end is not accepted yet",
     }
     SECTION("a core that fills the window is a unit-site limit")
     {
-        expect("1-0 "s,
-               with_window(3),
-               {},
-               stop_at(stop_reason::window_exceeded,
-                       stop_site::unit,
-                       0,
-                       3,
-                       0,
-                       "1-0"));
-        expect("1-0 "s,
-               with_window(4),
-               {{game_kind, 0, 3}},
-               eof_at(4, 3, 1, 5));
-        expect("; abc"s,
-               with_window(5),
-               {{stray_kind, 0, 5}},
-               eof_at(5, 5));
+        expect(
+            "1-0 "s,
+            with_window(3),
+            {},
+            stop_at(
+                stop_reason::window_exceeded, stop_site::unit, 0, 3, 0, "1-0"));
+        expect(
+            "1-0 "s, with_window(4), {{game_kind, 0, 3}}, eof_at(4, 3, 1, 5));
+        expect("; abc"s, with_window(5), {{stray_kind, 0, 5}}, eof_at(5, 5));
         expect("; abcd"s,
                with_window(5),
                {},
@@ -2301,7 +2374,7 @@ TEST_CASE("reader: a core that rested on the window end is not accepted yet",
                        0,
                        "; abc"));
     }
-    SECTION("cancelled before the parse of an empty tail: a gap stop")
+    SECTION("canceled before the parse of an empty tail: a gap stop")
     {
         for (auto const& in : {""s, "  \n"s, "\xEF\xBB\xBF"s, "\n\n\n\n"s}) {
             INFO("input " << in.size() << " bytes");
@@ -2315,7 +2388,7 @@ TEST_CASE("reader: a core that rested on the window end is not accepted yet",
                 record_stream rs(chunked(in, whole(), log), o);
                 auto const r = drain(rs);
                 CHECK(r.units.empty());
-                CHECK(r.end.why == stop_reason::cancelled);
+                CHECK(r.end.why == stop_reason::canceled);
                 CHECK_FALSE(r.end.begin.has_value());
                 CHECK(r.end.site
                       == (p == total ? stop_site::none : stop_site::gap));
@@ -2393,19 +2466,19 @@ TEST_CASE("reader: a move number is limited by its value, not its spelling",
             std::string spelling;
             std::uint32_t value;
         };
-        for (auto const& r : {row {"2147483647", 2147483647U},
-                              row {"02147483647", 2147483647U},
-                              row {std::string(30, '0') + "2147483647",
-                                   2147483647U},
-                              row {"2000000000", 2000000000U},
-                              row {"1999999999", 1999999999U},
-                              row {"2147483646", 2147483646U},
-                              row {"1000000000", 1000000000U},
-                              row {"1234567890", 1234567890U},
-                              row {"123456789", 123456789U},
-                              row {"0000000000", 0U},
-                              row {std::string(40, '0') + "1", 1U},
-                              row {"0", 0U}})
+        for (auto const& r :
+             {row {"2147483647", 2147483647U},
+              row {"02147483647", 2147483647U},
+              row {std::string(30, '0') + "2147483647", 2147483647U},
+              row {"2000000000", 2000000000U},
+              row {"1999999999", 1999999999U},
+              row {"2147483646", 2147483646U},
+              row {"1000000000", 1000000000U},
+              row {"1234567890", 1234567890U},
+              row {"123456789", 123456789U},
+              row {"0000000000", 0U},
+              row {std::string(40, '0') + "1", 1U},
+              row {"0", 0U}})
         {
             INFO(r.spelling);
             auto const in = r.spelling + ". e4 *";
@@ -2435,10 +2508,7 @@ TEST_CASE("reader: a move number is limited by its value, not its spelling",
             INFO(bad);
             auto const in = std::string {bad} + " e4 *";
             expect(in, {}, bad_at(0, 0, 0, ""));
-            expect(in + "\n"s,
-                   with_window(64),
-                   {},
-                   bad_at(0, 0, 0, ""));
+            expect(in + "\n"s, with_window(64), {}, bad_at(0, 0, 0, ""));
         }
     }
 }
@@ -2490,12 +2560,13 @@ TEST_CASE("reader: in-tag trivia keeps the documented event order",
                        ev(token::res, 16, 17, 3)}));
 }
 
-// ───────────── review follow-up: empty views, pacing, istream, bounds ─────────
+// ───────────── review follow-up: empty views, pacing, istream, bounds
+// ─────────
 TEST_CASE("reader: the buffer source of an empty view is the end of input",
           "[reader][source]")
 {
     // A default-constructed view holds a null pointer; copying zero bytes from
-    // it is still undefined behaviour (it trips UBSan's nonnull check).
+    // it is still undefined behavior (it trips UBSan's nonnull check).
     char buf[4];
     for (auto const view : {std::string_view {}, std::string_view {"abc", 0}}) {
         auto src = make_source(view);
@@ -2574,8 +2645,8 @@ struct paced
 };
 
 // 5000 bytes of comment inside a game, then the game's end and a second game.
-auto const paced_game = "[Event \"E\"]\n\n1. e4 {" + std::string(5000, 'a')
-    + "} *"s;
+auto const paced_game =
+    "[Event \"E\"]\n\n1. e4 {" + std::string(5000, 'a') + "} *"s;
 auto const paced_text = paced_game + "\n[B \"y\"]*"s;
 
 auto gather_options() -> stream_options
@@ -2619,9 +2690,10 @@ TEST_CASE(
     }
 }
 
-TEST_CASE("reader: a gathering call asks only for the bytes that pay for the "
-          "next parse",
-          "[reader][work]")
+TEST_CASE(
+    "reader: a gathering call asks only for the bytes that pay for the "
+    "next parse",
+    "[reader][work]")
 {
     SECTION("amortized: bounded request, bounded read-ahead")
     {
@@ -2658,14 +2730,15 @@ TEST_CASE("reader: a gathering call asks only for the bytes that pay for the "
     }
 }
 
-TEST_CASE("reader: behind an elided separator only the bytes after it are "
-          "charged",
-          "[reader][work][window]")
+TEST_CASE(
+    "reader: behind an elided separator only the bytes after it are "
+    "charged",
+    "[reader][work][window]")
 {
     // A 4096-byte game, 4200 spaces (the 8192-byte window fills with them and
-    // the separator is elided), then `[` which decides it.  The probe behind the
-    // separator reads at most the 105 bytes after it; charging the 4096-byte
-    // core made it wait for about 580 more.
+    // the separator is elided), then `[` which decides it.  The probe behind
+    // the separator reads at most the 105 bytes after it; charging the
+    // 4096-byte core made it wait for about 580 more.
     auto const core = "1. e4 {" + std::string(4096 - 7 - 3, 'c') + "} *"s;
     REQUIRE(core.size() == 4096);
     auto const in = core + std::string(4200, ' ') + "[B \"y\"]"
@@ -2693,17 +2766,20 @@ TEST_CASE("reader: EOF, error, cancel and limits end the gathering",
         auto const base = run(text);
         REQUIRE(base.end.why == stop_reason::eof);
         source_log log;
-        record_stream rs(chunked(text,
-                                 [](std::size_t k, std::size_t asked)
-                                 { return k == 0 ? 4000 : std::min<std::size_t>(asked, 1); },
-                                 log),
-                         gather_options());
+        record_stream rs(
+            chunked(
+                text,
+                [](std::size_t k, std::size_t asked)
+                { return k == 0 ? 4000 : std::min<std::size_t>(asked, 1); },
+                log),
+            gather_options());
         auto const got = drain(rs);
         CHECK(same_outcome(base, got));
         CHECK(got.end.seen.eof);
         CHECK_FALSE(log.after_end);
     }
-    SECTION("an error mid-gathering: a decided unit stands, the rest is an error")
+    SECTION(
+        "an error mid-gathering: a decided unit stands, the rest is an error")
     {
         source_log wl;
         auto const o = gather_options();
@@ -2712,12 +2788,14 @@ TEST_CASE("reader: EOF, error, cancel and limits end the gathering",
         REQUIRE(base.units.size() == 1);
         REQUIRE(base.end.why == stop_reason::source_error);
         source_log log;
-        record_stream rs(chunked(text,
-                                 [](std::size_t k, std::size_t asked)
-                                 { return k == 0 ? 4000 : std::min<std::size_t>(asked, 1); },
-                                 log,
-                                 eio),
-                         o);
+        record_stream rs(
+            chunked(
+                text,
+                [](std::size_t k, std::size_t asked)
+                { return k == 0 ? 4000 : std::min<std::size_t>(asked, 1); },
+                log,
+                eio),
+            o);
         auto const got = drain(rs);
         CHECK(same_outcome(base, got));
         CHECK(got.end.ec == eio);
@@ -2728,12 +2806,14 @@ TEST_CASE("reader: EOF, error, cancel and limits end the gathering",
         auto const game = paced_game;  // ends at its result, no byte decides it
         source_log log;
         auto const o = gather_options();
-        record_stream rs(chunked(game,
-                                 [](std::size_t k, std::size_t asked)
-                                 { return k == 0 ? 4000 : std::min<std::size_t>(asked, 1); },
-                                 log,
-                                 eio),
-                         o);
+        record_stream rs(
+            chunked(
+                game,
+                [](std::size_t k, std::size_t asked)
+                { return k == 0 ? 4000 : std::min<std::size_t>(asked, 1); },
+                log,
+                eio),
+            o);
         auto const got = drain(rs);
         CHECK(got.units.empty());
         CHECK(got.end.why == stop_reason::source_error);
@@ -2760,7 +2840,7 @@ TEST_CASE("reader: EOF, error, cancel and limits end the gathering",
             auto const s = rs.next();
             REQUIRE(std::holds_alternative<stop>(s));
             auto const& st = std::get<stop>(s);
-            CHECK(st.why == stop_reason::cancelled);
+            CHECK(st.why == stop_reason::canceled);
             CHECK(st.site == stop_site::unit);
             CHECK(p.calls.size() == k);
             auto const calls = p.calls.size();
@@ -2784,8 +2864,9 @@ TEST_CASE("reader: EOF, error, cancel and limits end the gathering",
     }
 }
 
-TEST_CASE("reader: both pacing policies give the same units, whatever the reads",
-          "[reader][chunks][work]")
+TEST_CASE(
+    "reader: both pacing policies give the same units, whatever the reads",
+    "[reader][chunks][work]")
 {
     for (auto const& d : corpus()) {
         INFO(d.name);
@@ -2804,8 +2885,9 @@ TEST_CASE("reader: the istream adapter reports what gcount() reports",
           "[reader][faults][istream]")
 {
     auto const io = std::make_error_code(std::errc::io_error);
-    SECTION("bytes copied during a call that throws are not reported unless "
-            "gcount() has them")
+    SECTION(
+        "bytes copied during a call that throws are not reported unless "
+        "gcount() has them")
     {
         throwing_buf buf {"**"};
         std::istream in {&buf};
@@ -2816,7 +2898,8 @@ TEST_CASE("reader: the istream adapter reports what gcount() reports",
         // whatever the library counted, the adapter reports exactly that, and
         // the bytes are the stream's own
         CHECK(r.n == static_cast<std::size_t>(in.gcount()));
-        CHECK(std::string_view {out, r.n} == std::string_view {"**"}.substr(0, r.n));
+        CHECK(std::string_view {out, r.n}
+              == std::string_view {"**"}.substr(0, r.n));
     }
     SECTION("bytes of earlier calls are kept when a later call throws")
     {
@@ -2948,8 +3031,7 @@ struct recorded
         return [this](std::span<char> out) -> read_result
         {
             asked.push_back(out.size());
-            auto const n =
-                std::min({per_call, out.size(), data.size() - pos});
+            auto const n = std::min({per_call, out.size(), data.size() - pos});
             std::copy_n(data.data() + pos, n, out.data());
             pos += n;
             return {n, {}};
@@ -2958,9 +3040,10 @@ struct recorded
 };
 }  // namespace
 
-TEST_CASE("reader: the first unit's parse credit is 4096 plus 8 per resident "
-          "byte",
-          "[reader][work]")
+TEST_CASE(
+    "reader: the first unit's parse credit is 4096 plus 8 per resident "
+    "byte",
+    "[reader][work]")
 {
     // One-byte reads.  The first byte is resident when the unit search begins,
     // so its credit starts at 4096 + 8 and grows by 8 per later byte; the
@@ -3008,9 +3091,10 @@ TEST_CASE("reader: the first unit's parse credit is 4096 plus 8 per resident "
     }
 }
 
-TEST_CASE("reader: seen.eof is an observation at publication, not a function "
-          "of the bytes",
-          "[reader][work]")
+TEST_CASE(
+    "reader: seen.eof is an observation at publication, not a function "
+    "of the bytes",
+    "[reader][work]")
 {
     // The same 99 bytes with no padding after the deciding `*`.  A single read
     // delivers them all and decides the first unit without asking again, so
@@ -3057,9 +3141,10 @@ TEST_CASE("reader: seen.eof is an observation at publication, not a function "
     }
 }
 
-TEST_CASE("reader: a cancel that follows the source's end of input is not "
-          "chunk-independent",
-          "[reader][work][cancel]")
+TEST_CASE(
+    "reader: a cancel that follows the source's end of input is not "
+    "chunk-independent",
+    "[reader][work][cancel]")
 {
     // The input of the previous case.  The source sets a flag when it returns
     // the end of the input, and `cancel` returns that flag.  A single read
@@ -3081,7 +3166,8 @@ TEST_CASE("reader: a cancel that follows the source's end of input is not "
         record_stream rs(
             [&in, per_call, ended, pos](std::span<char> out) -> read_result
             {
-                auto const n = std::min({per_call, out.size(), in.size() - *pos});
+                auto const n =
+                    std::min({per_call, out.size(), in.size() - *pos});
                 std::copy_n(in.data() + *pos, n, out.data());
                 *pos += n;
                 if (n == 0)
@@ -3095,19 +3181,19 @@ TEST_CASE("reader: a cancel that follows the source's end of input is not "
             CHECK(r.units[0].bytes == game);
             CHECK(r.units[0].seen.source_offset == 99);
             CHECK_FALSE(r.units[0].seen.eof);
-        }
-        else {
+        } else {
             CHECK(r.units.empty());
-            CHECK(r.end.why == stop_reason::cancelled);
+            CHECK(r.end.why == stop_reason::canceled);
             CHECK(r.end.seen.source_offset == 99);
             CHECK(r.end.seen.eof);
         }
     }
 }
 
-TEST_CASE("reader: neither policy bounds the size of the refill that decides "
-          "a unit",
-          "[reader][work]")
+TEST_CASE(
+    "reader: neither policy bounds the size of the refill that decides "
+    "a unit",
+    "[reader][work]")
 {
     // Catch2 identifies a section by its name and position, so the policy loop
     // goes inside each section: a loop outside would enter every section only
@@ -3117,7 +3203,8 @@ TEST_CASE("reader: neither policy bounds the size of the refill that decides "
         // `**` decides the first game at its second byte; the single
         // 4096-byte refill returned all the stars.
         for (auto policy :
-             {reparse_policy::amortized, reparse_policy::immediate}) {
+             {reparse_policy::amortized, reparse_policy::immediate})
+        {
             INFO("policy " << static_cast<int>(policy));
             recorded r {std::string(5000, '*'), 4096};
             stream_options o;
@@ -3128,18 +3215,21 @@ TEST_CASE("reader: neither policy bounds the size of the refill that decides "
             REQUIRE(std::holds_alternative<unit>(s));
             auto const& u = std::get<unit>(s);
             CHECK(u.bytes == "*");
-            CHECK(u.seen.source_offset == 4096);  // 4094 beyond the deciding one
+            CHECK(u.seen.source_offset
+                  == 4096);  // 4094 beyond the deciding one
             CHECK(r.asked == std::vector<std::size_t> {4096});
         }
     }
-    SECTION("a source that returns what it has is never called again once "
-            "the deciding byte is in")
+    SECTION(
+        "a source that returns what it has is never called again once "
+        "the deciding byte is in")
     {
         // `* *` with read_bytes = 1 asks for 1, 1, then 2 bytes: the third
         // byte decides, and the third call asks for two.  A producer that
         // has published three bytes returns them and is not called again.
         for (auto policy :
-             {reparse_policy::amortized, reparse_policy::immediate}) {
+             {reparse_policy::amortized, reparse_policy::immediate})
+        {
             INFO("policy " << static_cast<int>(policy));
             recorded r {"* *", 2};
             stream_options o;
@@ -3182,9 +3272,10 @@ class waiting_buf : public std::streambuf
 };
 }  // namespace
 
-TEST_CASE("reader: the istream adapter waits for its whole request; a source "
-          "that returns what it has does not",
-          "[reader][work][istream]")
+TEST_CASE(
+    "reader: the istream adapter waits for its whole request; a source "
+    "that returns what it has does not",
+    "[reader][work][istream]")
 {
     // `* *` with read_bytes = 1 under `immediate`: the third byte decides the
     // first game and the third call asks for two bytes, one of which does not
@@ -3229,9 +3320,10 @@ TEST_CASE("reader: the istream adapter waits for its whole request; a source "
     }
 }
 
-TEST_CASE("reader: the watermark counts the bytes accepted, not the bytes a "
-          "call returned past the representable limit",
-          "[reader][bounds]")
+TEST_CASE(
+    "reader: the watermark counts the bytes accepted, not the bytes a "
+    "call returned past the representable limit",
+    "[reader][bounds]")
 {
     constexpr auto top = std::numeric_limits<std::size_t>::max();
     auto const too_large = std::make_error_code(std::errc::value_too_large);

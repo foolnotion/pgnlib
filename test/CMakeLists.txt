@@ -43,6 +43,26 @@ target_compile_definitions(pgnlib_reader_test PRIVATE
 
 catch_discover_tests(pgnlib_reader_test)
 
+# The memory test replaces the global allocation functions and measures what the
+# library allocates through them.  A shared pgnlib is a separate module that,
+# on some platforms (Windows), allocates through its own runtime and escapes the
+# replacement, so only a static pgnlib is measured; the test itself asserts that
+# the interception took place.
+get_target_property(pgnlib_linkage pgnlib::pgnlib TYPE)
+if(pgnlib_linkage STREQUAL STATIC_LIBRARY)
+  add_executable(pgnlib_tree_memory_test source/tree_memory_test.cpp)
+  target_link_libraries(
+      pgnlib_tree_memory_test PRIVATE
+      pgnlib::pgnlib
+      Catch2::Catch2WithMain
+  )
+  target_compile_features(pgnlib_tree_memory_test PRIVATE cxx_std_20)
+
+  catch_discover_tests(pgnlib_tree_memory_test)
+else()
+  message(STATUS "pgnlib is ${pgnlib_linkage}: pgnlib_tree_memory_test skipped")
+endif()
+
 # ---- Benchmarks (optional) ----
 
 find_package(nanobench QUIET)
