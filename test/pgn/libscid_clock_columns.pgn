@@ -1,0 +1,21 @@
+[Event "Clock Columns Mixed"]
+[Site "Local"]
+[Date "2026.12.17"]
+[Round "1"]
+[White "Alpha"]
+[Black "Beta"]
+[Result "*"]
+
+1. d4 {1:30:00} d5 {1:29:50} 2. c4 {Fixture Engine: 12:+0.31 3s} e6 {1:28:15}
+3. Nc3 {Fixture Engine: 14:-0.45} Nf6 {41s} 4. Bg5 Be7 {0:00:00}
+5. e3 O-O {Fixture Engine: +0.00} 6. Nf3 {40000s} h6 *
+
+[Event "Clock Columns Sparse"]
+[Site "Local"]
+[Date "2026.12.17"]
+[Round "2"]
+[White "Beta"]
+[Black "Alpha"]
+[Result "*"]
+
+1. e4 {5s} c5 {0:59:30} 2. Nf3 d6 {Fixture Engine: 0:58:45} 3. d4 cxd4 4. Nxd4 Nf6 {300s} *

@@ -1,0 +1,19 @@
+[Event "Illegal Fixture 1 / 2"]
+[Site "Fixture Site"]
+[Date "2026.12.01"]
+[Round "?"]
+[White "Fixture White"]
+[Black "Fixture Black"]
+[Result "1-0"]
+
+1. e4 e5 2. Nf3 Nf6 3. Bc4 Bc5 4. Ke2 Ke7 5. Ke1 Ke8 6. O-O O-O 7. d3 (7. c3) 7... d6 1-0
+
+[Event "Illegal Fixture 2 / 2"]
+[Site "Fixture Site"]
+[Date "2026.12.02"]
+[Round "?"]
+[White "Fixture White"]
+[Black "Fixture Black"]
+[Result "*"]
+
+1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# Ke7 5. Qxf6+ Kxf6 *

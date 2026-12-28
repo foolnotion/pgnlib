@@ -18,6 +18,8 @@ include(cmake/variables.cmake)
 add_library(
     pgnlib_pgnlib
     source/pgnlib.cpp
+    source/reader.cpp
+    source/tree.cpp
 )
 add_library(pgnlib::pgnlib ALIAS pgnlib_pgnlib)
 

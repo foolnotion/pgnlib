@@ -1,0 +1,85 @@
+[Event "Moves Fixture 1"]
+[Site "Local"]
+[Date "2026.12.17"]
+[Round "1"]
+[White "Alpha"]
+[Black "Beta"]
+[Result "1-0"]
+
+1. e4 d6 2. Nf3 Nc6 3. Bc4 Be6 4. O-O Qd7 5. Nc3 Nf6 6. d3 O-O-O 1-0
+
+[Event "Moves Fixture 2"]
+[Site "Local"]
+[Date "2026.12.17"]
+[Round "2"]
+[White "Beta"]
+[Black "Alpha"]
+[Result "0-1"]
+
+1. d4 Nf6 2. Nc3 g6 3. Bf4 Bg7 4. Qd2 O-O 5. O-O-O d6 0-1
+
+[Event "Moves Fixture 3"]
+[Site "Local"]
+[Date "2026.12.17"]
+[Round "3"]
+[White "Alpha"]
+[Black "Gamma"]
+[Result "1/2-1/2"]
+
+1. e4 a6 2. e5 d5 3. exd6 Nf6 4. a3 h5 5. a4 h4 6. g4 hxg3 1/2-1/2
+
+[Event "Moves Fixture 4"]
+[Site "Local"]
+[Date "2026.12.17"]
+[Round "4"]
+[White "Gamma"]
+[Black "Alpha"]
+[Result "*"]
+[SetUp "1"]
+[FEN "8/P1P1P1P1/8/6k1/8/7K/p1p1p1p1/8 w - - 0 1"]
+
+1. a8=Q a1=N 2. c8=R c1=B 3. e8=B e1=R 4. g8=N g1=Q *
+
+[Event "Moves Fixture 5"]
+[Site "Local"]
+[Date "2026.12.17"]
+[Round "5"]
+[White "Beta"]
+[Black "Gamma"]
+[Result "*"]
+[SetUp "1"]
+[FEN "r3k2r/1P4P1/8/8/8/8/1p4p1/R3K2R w - - 0 1"]
+
+1. bxa8=N bxa1=B 2. gxh8=R+ Kd7 3. Kd2 gxh1=Q 4. Rxh1 *
+
+[Event "Moves Fixture 6"]
+[Site "Local"]
+[Date "2026.12.17"]
+[Round "6"]
+[White "Gamma"]
+[Black "Beta"]
+[Result "1/2-1/2"]
+[SetUp "1"]
+[FEN "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"]
+
+1. O-O-O O-O 2. Kb1 Rfe8 1/2-1/2
+
+[Event "Moves Fixture 7"]
+[Site "Local"]
+[Date "2026.12.17"]
+[Round "7"]
+[White "Alpha"]
+[Black "Beta"]
+[Result "*"]
+
+1. e4 (1. d4 d5 2. c4) 1... e5 (1... c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4) 2. Nf3 (2. f4 exf4 3. Nf3 (3. Bc4 Qh4+ (3... Nf6 4. Nc3 (4. e5 d5 5. exd6)) 4. Kf1) 3... g5) 2... Nc6 3. Bb5 a6 (3... Nf6 4. O-O (4. d3 Bc5) 4... Nxe4) 4. Ba4 Nf6 5. O-O Be7 (5... d6) *
+
+[Event "Moves Fixture 8"]
+[Site "Local"]
+[Date "2026.12.17"]
+[Round "8"]
+[White "Beta"]
+[Black "Alpha"]
+[Result "*"]
+
+1. e4 -- 2. d4 e5 3. dxe5 *
