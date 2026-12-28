@@ -44,18 +44,14 @@ struct position
 //
 // BLOCKING: the callback is synchronous and `stream_options::cancel` cannot
 // interrupt it.  A source fed by a producer that waits for the reader's output
-// MUST return the bytes it has at once (at least one), the end of the input, or
-// an error, never wait for the whole request or for a unit to be published:
-// that wait blocks the reader.  A source that does not depend on the reader may
-// wait for its full request (the `istream` adapter does), at the cost of a
-// later `cancel`.  A transient zero is not allowed.
-// `stream_options::reparse` only decides how many EXTRA calls follow bytes that
-// could decide a unit: under `reparse_policy::amortized` the reader may call
-// again BEFORE it parses them, so the source must deliver, end or fail without
-// waiting for that unit to be published; `reparse_policy::immediate` makes no
-// such call.  Neither limits the size of an ordinary refill
-// (`stream_options::read_bytes`) or shortens a call that waits for it
-// (spec/reader.md, "Parse work and short reads").
+// MUST return at once the bytes it has (at least one), the end of the input, or
+// an error; waiting for the whole request or for a unit to be published blocks
+// the reader.  A source that does not depend on the reader may wait for its
+// full request (the `istream` adapter does), at the cost of a later `cancel`.
+// A transient zero is not allowed.  Under `reparse_policy::amortized` the
+// reader may call again BEFORE it parses bytes that could decide a unit, so
+// such a source must not wait for that unit to be published (see
+// `reparse_policy`; spec/reader.md, "Parse work and short reads").
 //
 // Representability: bytes that would push `start.offset`, `start.line` or
 // `start.column` plus the bytes read past `SIZE_MAX` are not accepted.  The
@@ -118,17 +114,16 @@ struct stream_options
     // fields) and a source positioned at `start.offset`.  A BOM is accepted
     // only if `start.offset == 0`.
     //
-    // The reader cannot verify the source position or identity.  A consumer
-    // must capture the digest of a committed prefix, and the input length if a
-    // committed unit recorded `seen.eof == true`, from the bytes the committing
-    // invocation parsed, BEFORE it releases that snapshot or lock; a digest
-    // taken after the file changed verifies the wrong bytes.  The resuming
-    // invocation must verify that digest and the watermark before its first
-    // `next()`, and also that the input length equals the watermark at that
-    // `eof` if a committed unit recorded one (otherwise bytes may legitimately
-    // follow the prefix), holding its own snapshot FROM THE START of that
-    // verification until the stream is done, so the bytes verified are the
-    // bytes parsed (spec/reader.md, "Resume, evidence, identity").
+    // The reader cannot verify the source position or identity.  The consumer
+    // must capture the digest of the committed prefix (and the input length if
+    // a committed unit recorded `seen.eof`) from the bytes the committing
+    // invocation parsed, BEFORE it releases its snapshot or lock.  The
+    // resuming invocation must verify the digest, the watermark and, if a
+    // committed unit recorded `seen.eof`, that the input length equals the
+    // watermark, all before its first `next()`, on its own snapshot held from
+    // the start of verification until the stream is done, so that the bytes
+    // verified are the bytes parsed (spec/reader.md, "Resume, evidence,
+    // identity").
     position start {};
     // Cap on RESIDENT bytes, clamped to [1, max_window_bytes].  It bounds one
     // unit plus its look-ahead, never the whitespace between units, the total
