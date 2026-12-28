@@ -1,0 +1,30 @@
+[Event "Fixture A"]
+[Site "Local"]
+[Date "2026.??.??"]
+[Round "1"]
+[White "Alpha"]
+[Black "Béla"]
+[Result "1-0"]
+
+1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 1-0
+
+[Event "Fixture B"]
+[Site "Remote"]
+[Date "2026.12.??"]
+[Round "2"]
+[White "Béla"]
+[Black "Alpha"]
+[Result "0-1"]
+
+1. d4 Nf6 2. c4 e6 3. Nc3 Bb4 0-1
+
+[Event "Fixture A"]
+[Site "Local"]
+[Date "2026.12.17"]
+[Round "3"]
+[White "Alpha"]
+[Black "Gamma"]
+[Result "1/2-1/2"]
+[FixtureNote "Référence"]
+
+1. c4 e5 2. Nc3 Nf6 3. g3 d5 1/2-1/2

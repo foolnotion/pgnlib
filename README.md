@@ -16,7 +16,8 @@ SAN validation is the consumer's responsibility.
 - **`%` escape lines** — Lichess `%clk` annotations; recognized at column one
   in the streaming profile, per the PGN standard
 - **UTF-8** — full code-point support in tag values (player names, sites)
-- **Streaming** — `game_stream` lazily yields one game at a time
+- **Streaming** — `game_stream` lazily yields one game at a time; `record_stream` is the
+  bounded, lexy-only unit reader with exact byte extents and resume
 - **Error recovery** — malformed games are skipped with `parse_error`; stream continues
 
 ## API
@@ -103,6 +104,57 @@ that looks like a valid next game's tag pair, and an actual next game with an
 incomplete first tag pair cannot be recognized. It is EOF-only and bounded by
 the normal stream limits; oversized-record recovery and `import_stream` use
 their existing framing behavior.
+
+## Bounded streaming reader
+
+`pgn::record_stream` (`pgnlib/reader.hpp`) reads from a byte source through a bounded window and
+yields ordered *units* — games (tagless ones included) and strays (comments and `%` escape lines
+that belong to no game) — with their exact source bytes, positions and lexical *events*. One
+declarative lexy grammar classifies everything; the adapter only moves bytes. A rejected token ends
+the stream (there is no recovery); explicit stops report why, where and with what incomplete
+fragment. `stream_options` has a window size, a read size, an event limit, a variation-nesting limit,
+a cancel callback and a `reparse` policy (`amortized`, the default, bounds parse work and may call the
+source again before it parses bytes that already decide a unit; `immediate` parses after every call and
+makes no such extra call). The source callback is synchronous: neither policy shortens a call, and
+`cancel` cannot interrupt one, so a producer that waits for the reader's output (a pipe, a socket, a
+live `std::istream`, whose `read` fills its request) needs a callback that returns the bytes it has
+available. `stream_options::start` resumes at the end of a unit the caller committed. The caller
+saves a digest of the committed prefix from the bytes the committing invocation parsed, while they
+were stable, and verifies it before resuming; the source bytes must then stay unchanged from that
+verification until the stream is done (a shared file handle does not give that, see "Resume,
+evidence, identity" in the spec).
+Unit views (`unit::bytes`, `events`) are borrowed from the stream and die at its next `next()`, at
+its destruction, or when another stream is move-assigned onto it. `stop::fragment` dies only at the
+last two; a repeated `next()` returns the latched stop and leaves it alone. Chunking leaves the
+logical units and positions unchanged only in runs that are fault-free, not cancelled and in which
+no `source` or `cancel` call throws; `stop::ec` and the evidence fields are observations that depend
+on the call schedule.
+
+```cpp
+#include <pgnlib/reader.hpp>
+#include <pgnlib/tree.hpp>   // optional: owning pgn::game from the events of one unit
+
+pgn::stream_options options;
+options.window_bytes = 1U << 20;     // resident bytes: one unit plus look-ahead
+options.max_nesting = 64;            // variation depth; 0 forbids variations
+options.max_events = 1U << 16;       // stored events per unit
+pgn::record_stream stream {pgn::make_source(std::string_view {text}), options};
+for (;;) {
+    auto step = stream.next();
+    if (auto* unit = std::get_if<pgn::unit>(&step)) {
+        // unit->bytes, unit->events are valid until the next call, the stream's
+        // destruction, or a move assignment onto it
+        if (unit->kind == pgn::unit_kind::game)
+            if (auto game = pgn::build_game(*unit)) use(*game);
+        continue;
+    }
+    auto const& stop = std::get<pgn::stop>(step);  // eof, malformed, window_exceeded, ...
+    break;
+}
+```
+
+The syntax, the window bound, the stop table and the resume rules are in
+[spec/reader.md](spec/reader.md).
 
 ## Building
 

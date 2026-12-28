@@ -784,8 +784,11 @@ TEST_CASE("import_stream - malformed game recovery", "[import]")
 
 TEST_CASE("import_stream - file loading", "[import]")
 {
+    // The views of an import_game point into the stream's buffer (a file read
+    // into memory): the stream must outlive every use of them.
+    pgn::import_stream stream {zukertort_path};
     std::vector<pgn::import_game> games;
-    for (auto& eg : pgn::import_stream {zukertort_path}) {
+    for (auto& eg : stream) {
         REQUIRE(eg.has_value());
         games.push_back(std::move(*eg));
     }

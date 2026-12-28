@@ -30,6 +30,19 @@ target_compile_definitions(pgnlib_test PRIVATE
 
 catch_discover_tests(pgnlib_test)
 
+add_executable(pgnlib_reader_test source/reader_test.cpp source/tree_test.cpp)
+target_link_libraries(
+    pgnlib_reader_test PRIVATE
+    pgnlib::pgnlib
+    Catch2::Catch2WithMain
+)
+target_compile_features(pgnlib_reader_test PRIVATE cxx_std_20)
+target_compile_definitions(pgnlib_reader_test PRIVATE
+    PGNLIB_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/pgn"
+)
+
+catch_discover_tests(pgnlib_reader_test)
+
 # ---- Benchmarks (optional) ----
 
 find_package(nanobench QUIET)
